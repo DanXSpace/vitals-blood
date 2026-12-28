@@ -24,7 +24,7 @@ typedef struct {
   bool owned_by_compositor;
   void *ops;
   uint8_t *data;
-  size_t length;
+  size_t length, ops_cap, data_cap;
   unsigned colours[10];
   double sx, sy;
 } Frame;
@@ -37,12 +37,15 @@ static const char *keys[] = {"background", "foreground", "blue", "magenta",
                              "muted",      "red"};
 
 typedef struct {
+  int x1, x2;
+} Span;
+typedef struct {
   enum { LABEL, BOX, PLOT, ICON } type;
   int top, bottom, left, right;
   U x, y, w, h, c, count, next;
   size_t offset, bytes;
 } Op;
-enum { ICON_COUNT = 24, BAND_BYTES = 512 * 1024 };
+enum { ICON_COUNT = 24, BAND_BYTES = 768 * 1024 };
 typedef struct {
   char name[96];
   cairo_surface_t *image;
@@ -51,6 +54,8 @@ static struct {
   Icon icons[ICON_COUNT];
   unsigned next_icon;
   uint8_t *tile;
+  Span *spans;
+  int spans_cap;
   Op *commands;
   uint8_t *data;
   size_t used, length, capacity, bytes;
@@ -104,8 +109,8 @@ static bool reload_font(void) {
     snprintf(host.family, sizeof host.family, "%s", name);
   FcPatternDestroy(match);
   for (int i = 0; i < 2; i++) {
-    free(host.frames[i].ops);
-    host.frames[i].ops = NULL;
+    host.frames[i].length = 0;
+    host.frames[i].sx = 0;
   }
   host.sx = 0;
   return true;
@@ -245,6 +250,7 @@ void vt_finish(void) {
     if (host.icons[i].image)
       cairo_surface_destroy(host.icons[i].image);
   free(host.tile);
+  free(host.spans);
   free(host.commands);
   free(host.data);
   for (unsigned i = 0; i < 2; i++)
@@ -512,9 +518,6 @@ static void paint_icon(Op op) {
   cairo_restore(cr);
 }
 
-typedef struct {
-  int x1, x2;
-} Span;
 // Delay ink measurement until a buffer is reused. Resizes and first paint
 // need every operation. Only incremental frames need horizontal bounds.
 static void bounds(const Frame *frame, Op *op, const uint8_t *data) {
@@ -567,39 +570,39 @@ static void paint(int y, int rows, const Span *spans) {
                          CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
   U previous = 0;
   for (size_t i = 0; i < host.length; i++) {
-    Op op = host.commands[i];
-    if (op.top >= y + rows || op.bottom <= y)
+    const Op *op = &host.commands[i];
+    if (op->top >= y + rows || op->bottom <= y)
       continue;
-    if (spans && !visible(spans, &op, y, rows))
+    if (spans && !visible(spans, op, y, rows))
       continue;
-    switch (op.type) {
+    switch (op->type) {
     case ICON:
-      paint_icon(op);
+      paint_icon(*op);
       break;
     case BOX:
-      ink(op.c, 1);
-      cairo_rectangle(cr, op.x, op.y, op.w, op.h);
+      ink(op->c, 1);
+      cairo_rectangle(cr, op->x, op->y, op->w, op->h);
       cairo_fill(cr);
       break;
     case LABEL:
-      ink(op.c, 1);
-      if (previous != op.h) {
-        if (op.h < 64 && host.fonts[op.h]) {
-          cairo_set_scaled_font(cr, host.fonts[op.h]);
+      ink(op->c, 1);
+      if (previous != op->h) {
+        if (op->h < 64 && host.fonts[op->h]) {
+          cairo_set_scaled_font(cr, host.fonts[op->h]);
         } else {
-          cairo_set_font_size(cr, op.h);
-          if (op.h < 64)
-            host.fonts[op.h] =
+          cairo_set_font_size(cr, op->h);
+          if (op->h < 64)
+            host.fonts[op->h] =
                 cairo_scaled_font_reference(cairo_get_scaled_font(cr));
         }
-        previous = op.h;
+        previous = op->h;
       }
-      cairo_move_to(cr, op.x, op.y);
-      cairo_show_text(cr, (char *)host.data + op.offset);
+      cairo_move_to(cr, op->x, op->y);
+      cairo_show_text(cr, (char *)host.data + op->offset);
       break;
     case PLOT:
-      paint_plot(op.x, op.y, op.w, op.h, op.c,
-                 (const U *)(host.data + op.offset), op.count, op.next);
+      paint_plot(op->x, op->y, op->w, op->h, op->c,
+                 (const U *)(host.data + op->offset), op->count, op->next);
       break;
     }
   }
@@ -669,10 +672,18 @@ static bool rasterize(Frame *frame) {
     return false;
   bool all = !frame->ops || frame->sx != host.sx || frame->sy != host.sy ||
              memcmp(frame->colours, host.colours, sizeof host.colours);
-  Span *spans = calloc(frame->height, sizeof *spans);
+  if (frame->height > host.spans_cap) {
+    Span *p = reallocarray(host.spans, frame->height, sizeof *p);
+    if (p) {
+      host.spans = p;
+      host.spans_cap = frame->height;
+    }
+  }
+  Span *spans = frame->height <= host.spans_cap ? host.spans : NULL;
   if (!spans)
     all = true;
   if (!all) {
+    memset(spans, 0, (size_t)frame->height * sizeof *spans);
     changes(spans, frame);
     // Broaden before culling. Every pixel included in a coalesced write
     // must be reconstructed even if only part of that row changed.
@@ -681,10 +692,7 @@ static bool rasterize(Frame *frame) {
         spans[y] = (Span){0, frame->width};
     }
   }
-  free(frame->ops);
-  free(frame->data);
-  frame->ops = NULL;
-  frame->data = NULL;
+  frame->length = 0;
   for (int y = 0; y < frame->height; y += rows) {
     int n = frame->height - y;
     if (n > rows)
@@ -740,25 +748,41 @@ static bool rasterize(Frame *frame) {
       }
     }
   }
-  free(spans);
-  frame->ops = malloc(host.length * sizeof(Op));
-  frame->data = malloc(host.used + 1);
-  if (frame->ops && frame->data) {
-    frame->length = host.length;
-    if (host.length)
-      memcpy(frame->ops, host.commands, host.length * sizeof(Op));
-    if (host.used)
-      memcpy(frame->data, host.data, host.used);
-    frame->sx = host.sx;
-    frame->sy = host.sy;
-    memcpy(frame->colours, host.colours, sizeof host.colours);
-  } else {
-    free(frame->ops);
-    frame->ops = NULL;
+  if (!frame->ops || host.length > frame->ops_cap) {
+    Op *p = reallocarray(frame->ops, host.length ? host.length : 1, sizeof(Op));
+    if (!p) {
+      free(frame->ops);
+      frame->ops = NULL;
+      frame->ops_cap = 0;
+      return true;
+    }
+    frame->ops = p;
+    frame->ops_cap = host.length ? host.length : 1;
   }
+  if (!frame->data || host.used + 1 > frame->data_cap) {
+    uint8_t *p = realloc(frame->data, host.used + 1);
+    if (!p) {
+      free(frame->ops);
+      frame->ops = NULL;
+      frame->ops_cap = 0;
+      return true;
+    }
+    frame->data = p;
+    frame->data_cap = host.used + 1;
+  }
+  frame->length = host.length;
+  if (host.length)
+    memcpy(frame->ops, host.commands, host.length * sizeof(Op));
+  if (host.used)
+    memcpy(frame->data, host.data, host.used);
+  frame->sx = host.sx;
+  frame->sy = host.sy;
+  memcpy(frame->colours, host.colours, sizeof host.colours);
   return true;
 failed:
-  free(spans);
+  free(frame->ops);
+  frame->ops = NULL;
+  frame->ops_cap = 0;
   return false;
 }
 static void acknowledged(void *data, struct wl_callback *cb, uint32_t time) {
@@ -803,7 +827,8 @@ static void paint_plot(U x, U y, U w, U h, U c, const U *values, size_t count,
     cairo_rectangle(cr, x, y + h * j / 4, w, 1);
   cairo_fill(cr);
   cairo_set_line_width(cr, 1.7);
-  cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+  cairo_set_line_join(cr, CAIRO_LINE_JOIN_BEVEL);
+  cairo_set_antialias(cr, CAIRO_ANTIALIAS_FAST);
   double dx = count > 1 ? (double)w / (count - 1) : 0;
   size_t i = 0;
   while (i < count) {
@@ -812,6 +837,12 @@ static void paint_plot(U x, U y, U w, U h, U c, const U *values, size_t count,
       U val = values[(next + i) % count];
       if (val > 100)
         break;
+      if (i > start && i + 1 < count &&
+          val == values[(next + i - 1) % count] &&
+          val == values[(next + i + 1) % count]) {
+        i++;
+        continue;
+      }
       double ax = x + dx * i, ay = y + h * (1. - val / 100.);
       if (i == start)
         cairo_move_to(cr, ax, ay);
@@ -832,6 +863,7 @@ static void paint_plot(U x, U y, U w, U h, U c, const U *values, size_t count,
     }
     i++;
   }
+  cairo_set_antialias(cr, CAIRO_ANTIALIAS_DEFAULT);
 }
 
 void vt_typing(U active) {
