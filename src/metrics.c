@@ -2,6 +2,11 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#ifndef METRICS_FIXTURE
+#include <net/if.h>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
+#endif
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -102,6 +107,86 @@ static int attribute(int fd, const char *name, char *dst, size_t cap) {
 static int line(char *s, int size, const char *path) {
   return attribute(AT_FDCWD, path, s, size);
 }
+static ssize_t read_all_fd(int fd, char *buf, size_t cap) {
+  size_t total = 0;
+  while (total + 1 < cap) {
+    ssize_t n = pread(fd, buf + total, cap - 1 - total, (off_t)total);
+    if (n < 0) {
+      if (errno == EINTR)
+        continue;
+      return -1;
+    }
+    if (n == 0)
+      break;
+    total += (size_t)n;
+  }
+  buf[total] = 0;
+  return (ssize_t)total;
+}
+#ifndef METRICS_FIXTURE
+static int read_fd_line(int fd, char *dst, size_t cap) {
+  if (fd < 0)
+    return 0;
+  ssize_t n = pread(fd, dst, cap - 1, 0);
+  if (n <= 0)
+    return 0;
+  dst[n] = 0;
+  dst[strcspn(dst, "\r\n")] = 0;
+  return dst[0] != 0;
+}
+enum {
+  FD_UPTIME,
+  FD_STAT,
+  FD_LOADAVG,
+  FD_MEMINFO,
+  FD_PSI_CPU,
+  FD_PSI_MEM,
+  FD_PSI_IO,
+  FD_NET_DEV,
+  FD_DISKSTATS,
+  FD_COUNT
+};
+static int proc_fds[FD_COUNT] = {-1, -1, -1, -1, -1, -1, -1, -1, -1};
+static int freq_fds[MAX_CPU];
+static int freq_fds_init;
+static int net_sock = -1;
+static int sys_block_fd = -1;
+
+static void close_fd(int *fd) {
+  if (*fd >= 0) {
+    close(*fd);
+    *fd = -1;
+  }
+}
+static ssize_t read_cached(int *fd, const char *path, char *buf, size_t cap) {
+  if (*fd < 0)
+    *fd = open(path, O_RDONLY | O_CLOEXEC);
+  if (*fd < 0)
+    return -1;
+  ssize_t n = read_all_fd(*fd, buf, cap);
+  if (n <= 0) {
+    close_fd(fd);
+    return -1;
+  }
+  return n;
+}
+static int line_cached(int slot, const char *path, char *buf, size_t cap) {
+  ssize_t n = read_cached(&proc_fds[slot], path, buf, cap);
+  if (n <= 0)
+    return 0;
+  buf[strcspn(buf, "\r\n")] = 0;
+  return buf[0] != 0;
+}
+#else
+static ssize_t read_file_buf(const char *path, char *buf, size_t cap) {
+  int fd = open(path, O_RDONLY | O_CLOEXEC);
+  if (fd < 0)
+    return -1;
+  ssize_t n = read_all_fd(fd, buf, cap);
+  close(fd);
+  return n;
+}
+#endif
 static U num(const char *s) {
   if (!s || *s < '0' || *s > '9')
     return NA;
@@ -131,20 +216,37 @@ static void processors(void) {
   p->len = 0;
   U previous_threads = V[M_THREADS];
   V[M_CPU] = V[M_THREADS] = NA;
-  FILE *f = fopen(ROOT "/proc/stat", "re");
-  if (!f) {
+  char raw[32768];
+#ifndef METRICS_FIXTURE
+  if (!freq_fds_init) {
+    for (unsigned j = 0; j < MAX_CPU; j++)
+      freq_fds[j] = -1;
+    freq_fds_init = 1;
+  }
+  ssize_t raw_len = read_cached(&proc_fds[FD_STAT], ROOT "/proc/stat", raw, sizeof raw);
+#else
+  ssize_t raw_len = read_file_buf(ROOT "/proc/stat", raw, sizeof raw);
+#endif
+  if (raw_len <= 0) {
     memset(cpu, 0, sizeof cpu);
     row(PAGE_CPU, "CPU counters unavailable");
     return;
   }
-  char buf[512];
   unsigned count = 0;
-  while (fgets(buf, sizeof buf, f) && !strncmp(buf, "cpu", 3)) {
-    int all = buf[3] == ' ';
-    char *s = buf + 3;
+  char *cursor = raw;
+  while (*cursor && !strncmp(cursor, "cpu", 3)) {
+    char *eol = strchr(cursor, '\n');
+    if (eol)
+      *eol = 0;
+    int all = cursor[3] == ' ';
+    char *s = cursor + 3;
     U id = all ? MAX_CPU : strtoull(s, &s, 10);
-    if (!all && (id >= MAX_CPU || count >= MAX_CPU))
+    if (!all && (id >= MAX_CPU || count >= MAX_CPU)) {
+      if (!eol)
+        break;
+      cursor = eol + 1;
       continue;
+    }
     Cpu cur = {0};
     unsigned fields = 0;
     for (; fields < 8; fields++) {
@@ -157,32 +259,50 @@ static void processors(void) {
         cur.idle += n;
       s = end;
     }
-    if (fields < 4)
-      continue;
-    cur.present = 1;
-    Cpu old = cpu[id];
-    cpu[id] = cur;
-    U use = NA;
-    if (old.present && cur.total > old.total && cur.idle >= old.idle) {
-      U idle = ratio(cur.idle - old.idle, cur.total - old.total, 100);
-      if (idle != NA)
-        use = 100 - idle;
+    if (fields >= 4) {
+      cur.present = 1;
+      Cpu old = cpu[id];
+      cpu[id] = cur;
+      U use = NA;
+      if (old.present && cur.total > old.total && cur.idle >= old.idle) {
+        U idle = ratio(cur.idle - old.idle, cur.total - old.total, 100);
+        if (idle != NA)
+          use = 100 - idle;
+      }
+      if (all) {
+        V[M_CPU] = use;
+      } else {
+        staging.core_id[count] = id;
+        staging.usage[count] = use;
+        U khz = NA;
+#ifndef METRICS_FIXTURE
+        char fbuf[64];
+        if (freq_fds[id] < 0) {
+          char path[128];
+          snprintf(path, sizeof path,
+                   ROOT "/sys/devices/system/cpu/cpu%lu/cpufreq/scaling_cur_freq",
+                   id);
+          freq_fds[id] = open(path, O_RDONLY | O_CLOEXEC);
+        }
+        if (read_fd_line(freq_fds[id], fbuf, sizeof fbuf))
+          khz = num(fbuf);
+        else
+          close_fd(&freq_fds[id]);
+#else
+        char path[128];
+        snprintf(path, sizeof path,
+                 ROOT "/sys/devices/system/cpu/cpu%lu/cpufreq/scaling_cur_freq",
+                 id);
+        khz = number(path);
+#endif
+        staging.mhz[count] = khz == NA ? NA : khz / 1000;
+        count++;
+      }
     }
-    if (all) {
-      V[M_CPU] = use;
-      continue;
-    }
-    staging.core_id[count] = id;
-    staging.usage[count] = use;
-    char path[128];
-    snprintf(path, sizeof path,
-             ROOT "/sys/devices/system/cpu/cpu%lu/cpufreq/scaling_cur_freq",
-             id);
-    U khz = number(path);
-    staging.mhz[count] = khz == NA ? NA : khz / 1000;
-    count++;
+    if (!eol)
+      break;
+    cursor = eol + 1;
   }
-  fclose(f);
   for (unsigned j = 0; j <= MAX_CPU; j++) {
     if (cpu[j].present == 2)
       cpu[j].present = 0;
@@ -193,7 +313,8 @@ static void processors(void) {
   static char cpu_model[WIDTH];
   if (previous_threads != count)
     cpu_model[0] = 0;
-  f = cpu_model[0] ? NULL : fopen(ROOT "/proc/cpuinfo", "re");
+  char buf[512];
+  FILE *f = cpu_model[0] ? NULL : fopen(ROOT "/proc/cpuinfo", "re");
   if (f) {
     while (fgets(buf, sizeof buf, f)) {
       char *model = strchr(buf, ':');
@@ -210,33 +331,56 @@ static void processors(void) {
     row(PAGE_CPU, "%s", cpu_model);
   row(PAGE_CPU, "%u logical CPUs", count);
   char a[20], b[20], c[20];
-  if (line(buf, sizeof buf, ROOT "/proc/loadavg") &&
-      sscanf(buf, "%19s %19s %19s", a, b, c) == 3)
+#ifndef METRICS_FIXTURE
+  int got_load = line_cached(FD_LOADAVG, ROOT "/proc/loadavg", buf, sizeof buf);
+#else
+  int got_load = line(buf, sizeof buf, ROOT "/proc/loadavg");
+#endif
+  if (got_load && sscanf(buf, "%19s %19s %19s", a, b, c) == 3)
     row(PAGE_CPU, "Load  1m %s   5m %s   15m %s", a, b, c);
+}
+static U mem_value(const char *s) {
+  while (*s == ' ' || *s == '\t')
+    s++;
+  return num(s);
 }
 static void memory(void) {
   staging.page[PAGE_MEMORY].len = 0;
   V[M_TOTAL_KIB] = V[M_AVAILABLE_KIB] = V[M_CACHE_KIB] = V[M_SWAP_KIB] = NA;
-  FILE *f = fopen(ROOT "/proc/meminfo", "re");
   U free_swap = NA;
-  if (f) {
-    char buf[128], key[48];
-    U n;
-    while (fgets(buf, sizeof buf, f)) {
-      if (sscanf(buf, "%47[^:]: %lu", key, &n) != 2)
-        continue;
-      if (!strcmp(key, "MemTotal"))
-        V[M_TOTAL_KIB] = n;
-      if (!strcmp(key, "MemAvailable"))
-        V[M_AVAILABLE_KIB] = n;
-      if (!strcmp(key, "Cached"))
-        V[M_CACHE_KIB] = n;
-      if (!strcmp(key, "SwapTotal"))
-        V[M_SWAP_KIB] = n;
-      if (!strcmp(key, "SwapFree"))
-        free_swap = n;
+  char raw[8192];
+#ifndef METRICS_FIXTURE
+  ssize_t raw_len = read_cached(&proc_fds[FD_MEMINFO], ROOT "/proc/meminfo", raw, sizeof raw);
+#else
+  ssize_t raw_len = read_file_buf(ROOT "/proc/meminfo", raw, sizeof raw);
+#endif
+  if (raw_len > 0) {
+    unsigned found = 0;
+    char *cursor = raw;
+    while (*cursor && found < 5) {
+      char *eol = strchr(cursor, '\n');
+      if (eol)
+        *eol = 0;
+      if (!strncmp(cursor, "MemTotal:", 9)) {
+        V[M_TOTAL_KIB] = mem_value(cursor + 9);
+        found++;
+      } else if (!strncmp(cursor, "MemAvailable:", 13)) {
+        V[M_AVAILABLE_KIB] = mem_value(cursor + 13);
+        found++;
+      } else if (!strncmp(cursor, "Cached:", 7)) {
+        V[M_CACHE_KIB] = mem_value(cursor + 7);
+        found++;
+      } else if (!strncmp(cursor, "SwapTotal:", 10)) {
+        V[M_SWAP_KIB] = mem_value(cursor + 10);
+        found++;
+      } else if (!strncmp(cursor, "SwapFree:", 9)) {
+        free_swap = mem_value(cursor + 9);
+        found++;
+      }
+      if (!eol)
+        break;
+      cursor = eol + 1;
     }
-    fclose(f);
   }
   U total = V[M_TOTAL_KIB], avail = V[M_AVAILABLE_KIB], swap = V[M_SWAP_KIB];
   V[M_MEM_AVAILABLE_BP] = total != NA && total && avail <= total
@@ -258,15 +402,24 @@ static void memory(void) {
     row(PAGE_MEMORY, "Swap        %.2f / %.2f GiB",
         V[M_SWAP_USED_KIB] / 1048576., swap / 1048576.);
 }
-static U psi(const char *path) {
+static U psi_parse(const char *buf) {
   unsigned whole, frac;
-  char buf[128];
-  if (!line(buf, sizeof buf, path) ||
-      sscanf(buf, "some avg10=%u.%2u", &whole, &frac) != 2 || whole > 100)
+  if (sscanf(buf, "some avg10=%u.%2u", &whole, &frac) != 2 || whole > 100)
     return NA;
   U p = whole * 100 + frac;
   return p <= 10000 ? p : NA;
 }
+#ifndef METRICS_FIXTURE
+static U psi_slot(int slot, const char *path) {
+  char buf[128];
+  return line_cached(slot, path, buf, sizeof buf) ? psi_parse(buf) : NA;
+}
+#else
+static U psi(const char *path) {
+  char buf[128];
+  return line(buf, sizeof buf, path) ? psi_parse(buf) : NA;
+}
+#endif
 static void pressure(unsigned page, U n) {
   if (n != NA)
     row(page, "Stalls over 10s  %lu.%02lu%%", n / 100, n % 100);
@@ -309,61 +462,108 @@ static void traffic(U now, int network) {
   U dt = now > old->time ? now - old->time : 0;
   unsigned page = network ? PAGE_NETWORK : PAGE_DISK;
   unsigned key = network ? M_RX : M_READ_BPS;
-  FILE *f =
-      fopen(network ? ROOT "/proc/net/dev" : ROOT "/proc/diskstats", "re");
-  char buf[640], path[192], rx[24], tx[24];
+  char raw[32768];
+#ifndef METRICS_FIXTURE
+  ssize_t raw_len = read_cached(&proc_fds[network ? FD_NET_DEV : FD_DISKSTATS],
+                                network ? ROOT "/proc/net/dev"
+                                        : ROOT "/proc/diskstats",
+                                raw, sizeof raw);
+  if (network && net_sock < 0)
+    net_sock = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+  if (!network && sys_block_fd < 0)
+    sys_block_fd = open(ROOT "/sys/block", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+#else
+  ssize_t raw_len = read_file_buf(
+      network ? ROOT "/proc/net/dev" : ROOT "/proc/diskstats", raw, sizeof raw);
+#endif
+  char path[192], rx[24], tx[24];
   U down = 0, up = 0, total_rx = 0, total_tx = 0;
   int valid = 1;
-  while (f && fresh.n < MAX_ROWS && fgets(buf, sizeof buf, f)) {
+  char *cursor = raw_len > 0 ? raw : "";
+  while (*cursor && fresh.n < MAX_ROWS) {
+    char *eol = strchr(cursor, '\n');
+    if (eol)
+      *eol = 0;
     Counter *item = &fresh.item[fresh.n];
+    int ok = 0;
     if (network) {
-      if (sscanf(buf, " %47[^:]: %lu %*s %*s %*s %*s %*s %*s %*s %lu",
-                 item->name, &item->rx, &item->tx) != 3 ||
-          !strcmp(item->name, "lo"))
-        continue;
-      snprintf(path, sizeof path, ROOT "/sys/class/net/%s/ifindex", item->name);
+      if (sscanf(cursor, " %47[^:]: %lu %*s %*s %*s %*s %*s %*s %*s %lu",
+                 item->name, &item->rx, &item->tx) == 3 &&
+          strcmp(item->name, "lo")) {
+        ok = 1;
+#ifndef METRICS_FIXTURE
+        if (net_sock >= 0) {
+          struct ifreq ifr;
+          memset(&ifr, 0, sizeof ifr);
+          snprintf(ifr.ifr_name, sizeof ifr.ifr_name, "%s", item->name);
+          item->id = ioctl(net_sock, SIOCGIFINDEX, &ifr) == 0
+                         ? (U)ifr.ifr_ifindex
+                         : NA;
+        } else {
+          snprintf(path, sizeof path, ROOT "/sys/class/net/%s/ifindex",
+                   item->name);
+          item->id = number(path);
+        }
+#else
+        snprintf(path, sizeof path, ROOT "/sys/class/net/%s/ifindex",
+                 item->name);
+        item->id = number(path);
+#endif
+      }
     } else {
-      if (sscanf(buf, " %*s %*s %47s %*s %*s %lu %*s %*s %*s %lu", item->name,
-                 &item->rx, &item->tx) != 3)
-        continue;
-      snprintf(path, sizeof path, ROOT "/sys/block/%s/diskseq", item->name);
-      if (!strncmp(item->name, "dm-", 3) || !strncmp(item->name, "loop", 4) ||
-          !strncmp(item->name, "md", 2) || !strncmp(item->name, "zram", 4))
-        continue;
-    }
-    item->id = number(path);
-    if (item->id == NA)
-      continue;
-    fresh.n++;
-    total_rx += item->rx;
-    total_tx += item->tx;
-    U r = NA, t = NA, unit = network ? 1 : 512;
-    for (unsigned j = 0; j < old->n; j++) {
-      Counter *last = &old->item[j];
-      if (last->id == item->id && !strcmp(last->name, item->name)) {
-        r = rate(item->rx, last->rx, dt, unit);
-        t = rate(item->tx, last->tx, dt, unit);
-        break;
+      if (sscanf(cursor, " %*s %*s %47s %*s %*s %lu %*s %*s %*s %lu",
+                 item->name, &item->rx, &item->tx) == 3 &&
+          strncmp(item->name, "dm-", 3) && strncmp(item->name, "loop", 4) &&
+          strncmp(item->name, "md", 2) && strncmp(item->name, "zram", 4)) {
+        ok = 1;
+#ifndef METRICS_FIXTURE
+        if (sys_block_fd >= 0) {
+          char sub[96], val[64];
+          snprintf(sub, sizeof sub, "%s/diskseq", item->name);
+          item->id = attribute(sys_block_fd, sub, val, sizeof val) ? num(val) : NA;
+        } else {
+          snprintf(path, sizeof path, ROOT "/sys/block/%s/diskseq", item->name);
+          item->id = number(path);
+        }
+#else
+        snprintf(path, sizeof path, ROOT "/sys/block/%s/diskseq", item->name);
+        item->id = number(path);
+#endif
       }
     }
-    if (r == NA || t == NA)
-      valid = 0;
-    else {
-      down += r;
-      up += t;
+    if (ok && item->id != NA) {
+      fresh.n++;
+      total_rx += item->rx;
+      total_tx += item->tx;
+      U r = NA, t = NA, unit = network ? 1 : 512;
+      for (unsigned j = 0; j < old->n; j++) {
+        Counter *last = &old->item[j];
+        if (last->id == item->id && !strcmp(last->name, item->name)) {
+          r = rate(item->rx, last->rx, dt, unit);
+          t = rate(item->tx, last->tx, dt, unit);
+          break;
+        }
+      }
+      if (r == NA || t == NA)
+        valid = 0;
+      else {
+        down += r;
+        up += t;
+      }
+      bytes(rx, r);
+      bytes(tx, t);
+      if (network) {
+        row(page, "%s   RX %s/s   TX %s/s", item->name, rx, tx);
+        bytes(rx, item->rx);
+        bytes(tx, item->tx);
+        row(page, "Total   RX %s   TX %s", rx, tx);
+      } else
+        row(page, "%s   Read %s/s   Write %s/s", item->name, rx, tx);
     }
-    bytes(rx, r);
-    bytes(tx, t);
-    if (network) {
-      row(page, "%s   RX %s/s   TX %s/s", item->name, rx, tx);
-      bytes(rx, item->rx);
-      bytes(tx, item->tx);
-      row(page, "Total   RX %s   TX %s", rx, tx);
-    } else
-      row(page, "%s   Read %s/s   Write %s/s", item->name, rx, tx);
+    if (!eol)
+      break;
+    cursor = eol + 1;
   }
-  if (f)
-    fclose(f);
   if (network && fresh.n) {
     bytes(rx, total_rx);
     bytes(tx, total_tx);
@@ -512,29 +712,29 @@ typedef struct {
   char label[48];
   U limits[2];
   struct timespec modified[2];
+  int has_limit[2];
 } Probe;
 static Probe probes[MAX_ROWS];
 
-static void temperature(int fd, const char *chip, int channel, int gpu,
-                        ino_t inode, U now, Probe *p) {
+static void emit_temp(int fd, const char *chip, int channel, int gpu,
+                      ino_t inode, U now, Probe *p, U temp) {
   char key[48];
-  snprintf(key, sizeof key, "temp%d_input", channel);
-  U temp = amount(fd, key);
   if (temp > 250000)
     return;
   int fresh =
       !inode || p->chip != inode || p->channel != channel || now >= p->refresh;
   if (fresh) {
     *p = (Probe){.chip = inode, .channel = channel, .refresh = now + 30000};
+    p->limits[0] = p->limits[1] = NA;
+    p->has_limit[0] = p->has_limit[1] = 1;
     snprintf(key, sizeof key, "temp%d_label", channel);
     if (!attribute(fd, key, p->label, sizeof p->label))
       snprintf(p->label, sizeof p->label, "temp%d", channel);
   }
-  // An NVMe limit read may issue a separate admin command. Check for
-  // user edits every sample and bound the cache life for firmware changes.
   for (unsigned i = 0; i < 2; i++) {
     snprintf(key, sizeof key, "temp%d_%s", channel, i ? "crit" : "max");
     struct stat st;
+#ifdef METRICS_FIXTURE
     if (strcmp(chip, "nvme"))
       p->limits[i] = amount(fd, key);
     else if (fstatat(fd, key, &st, 0))
@@ -545,6 +745,20 @@ static void temperature(int fd, const char *chip, int channel, int gpu,
       p->limits[i] = amount(fd, key);
       p->modified[i] = st.st_mtim;
     }
+#else
+    if (!fresh && !p->has_limit[i])
+      continue;
+    if (fstatat(fd, key, &st, 0)) {
+      p->limits[i] = NA;
+      p->has_limit[i] = 0;
+    } else if (fresh || p->limits[i] == NA ||
+               p->modified[i].tv_sec != st.st_mtim.tv_sec ||
+               p->modified[i].tv_nsec != st.st_mtim.tv_nsec) {
+      p->limits[i] = amount(fd, key);
+      p->modified[i] = st.st_mtim;
+      p->has_limit[i] = 1;
+    }
+#endif
   }
   const char *label = p->label;
   U c = (temp + 500) / 1000;
@@ -581,10 +795,134 @@ static void temperature(int fd, const char *chip, int channel, int gpu,
       : level    ? "   Warning"
                  : "");
 }
+#ifdef METRICS_FIXTURE
+static void temperature(int fd, const char *chip, int channel, int gpu,
+                        ino_t inode, U now, Probe *p) {
+  char key[48];
+  snprintf(key, sizeof key, "temp%d_input", channel);
+  emit_temp(fd, chip, channel, gpu, inode, now, p, amount(fd, key));
+}
+#else
+static U amount_fd(int fd) {
+  char s[64];
+  return read_fd_line(fd, s, sizeof s) ? num(s) : NA;
+}
+enum { MAX_HW_CHIPS = 24, MAX_HW_TEMPS = 16 };
+typedef struct {
+  int dir, status;
+  int gpu;
+  ino_t inode;
+  char chip[48];
+  unsigned ntemps;
+  int channel[MAX_HW_TEMPS];
+  int temp_fd[MAX_HW_TEMPS];
+  int power_fd, fan_fd, freq1_fd, freq2_fd;
+} HwChip;
+static struct {
+  HwChip chips[MAX_HW_CHIPS];
+  unsigned count;
+  struct timespec dir_mtime;
+  U refresh;
+  int valid;
+} hw_cache;
+
+static void hw_cache_clear(void) {
+  for (unsigned i = 0; i < hw_cache.count; i++) {
+    HwChip *c = &hw_cache.chips[i];
+    close_fd(&c->dir);
+    close_fd(&c->status);
+    for (unsigned j = 0; j < c->ntemps; j++)
+      close_fd(&c->temp_fd[j]);
+    close_fd(&c->power_fd);
+    close_fd(&c->fan_fd);
+    close_fd(&c->freq1_fd);
+    close_fd(&c->freq2_fd);
+  }
+  hw_cache.count = 0;
+  hw_cache.valid = 0;
+}
+
+static void hw_cache_scan(U now) {
+  hw_cache_clear();
+  struct stat dst;
+  if (stat(ROOT "/sys/class/hwmon", &dst))
+    return;
+  DIR *d = opendir(ROOT "/sys/class/hwmon");
+  if (!d)
+    return;
+  hw_cache.dir_mtime = dst.st_mtim;
+  hw_cache.refresh = now + 30000;
+  hw_cache.valid = 1;
+  struct dirent *e;
+  int amd = 0;
+  while ((e = readdir(d)) && hw_cache.count < MAX_HW_CHIPS) {
+    if (strncmp(e->d_name, "hwmon", 5))
+      continue;
+    int dfd = subdirectory(d, e->d_name);
+    if (dfd < 0)
+      continue;
+    char chip[48], power[48];
+    if (!attribute(dfd, "name", chip, sizeof chip)) {
+      close(dfd);
+      continue;
+    }
+    int status_fd = openat(dfd, "device/power/runtime_status", O_RDONLY | O_CLOEXEC);
+    if (read_fd_line(status_fd, power, sizeof power) &&
+        !strcmp(power, "suspended")) {
+      close_fd(&status_fd);
+      close(dfd);
+      continue;
+    }
+    int dupfd = fcntl(dfd, F_DUPFD_CLOEXEC, 0);
+    DIR *hw = dupfd >= 0 ? fdopendir(dupfd) : NULL;
+    if (!hw) {
+      close_fd(&status_fd);
+      close(dfd);
+      continue;
+    }
+    HwChip *c = &hw_cache.chips[hw_cache.count++];
+    *c = (HwChip){.dir = dfd,
+                  .status = status_fd,
+                  .gpu = !strcmp(chip, "amdgpu") && !amd,
+                  .power_fd = -1,
+                  .fan_fd = -1,
+                  .freq1_fd = -1,
+                  .freq2_fd = -1};
+    snprintf(c->chip, sizeof c->chip, "%s", chip);
+    struct stat st;
+    c->inode = fstat(dfd, &st) ? 0 : st.st_ino;
+    struct dirent *a;
+    while ((a = readdir(hw))) {
+      int ch, used = 0;
+      if (c->ntemps < MAX_HW_TEMPS &&
+          sscanf(a->d_name, "temp%d_input%n", &ch, &used) == 1 && used &&
+          !a->d_name[used]) {
+        int tfd = openat(dfd, a->d_name, O_RDONLY | O_CLOEXEC);
+        if (tfd >= 0) {
+          c->channel[c->ntemps] = ch;
+          c->temp_fd[c->ntemps++] = tfd;
+        }
+      }
+    }
+    closedir(hw);
+    if (c->gpu) {
+      amd = 1;
+      c->power_fd = openat(dfd, "power1_average", O_RDONLY | O_CLOEXEC);
+      if (c->power_fd < 0)
+        c->power_fd = openat(dfd, "power1_input", O_RDONLY | O_CLOEXEC);
+      c->fan_fd = openat(dfd, "fan1_input", O_RDONLY | O_CLOEXEC);
+      c->freq1_fd = openat(dfd, "freq1_input", O_RDONLY | O_CLOEXEC);
+      c->freq2_fd = openat(dfd, "freq2_input", O_RDONLY | O_CLOEXEC);
+    }
+  }
+  closedir(d);
+}
+#endif
 static void sensors(U now) {
   staging.page[PAGE_SENSORS].len = gpu_sensors.len = 0;
   staging.labels.alarm[0] = staging.labels.sensor[0] = 0;
   V[M_GPU_C] = V[M_CPU_C] = V[M_TEMP_ALARM] = V[M_ALARM_C] = V[M_LIMIT_C] = NA;
+#ifdef METRICS_FIXTURE
   DIR *d = opendir(ROOT "/sys/class/hwmon");
   struct dirent *e;
   int amd = 0;
@@ -633,14 +971,99 @@ static void sensors(U now) {
   }
   if (d)
     closedir(d);
+#else
+  struct stat dst;
+  if (!hw_cache.valid || now >= hw_cache.refresh ||
+      stat(ROOT "/sys/class/hwmon", &dst) ||
+      dst.st_mtim.tv_sec != hw_cache.dir_mtime.tv_sec ||
+      dst.st_mtim.tv_nsec != hw_cache.dir_mtime.tv_nsec)
+    hw_cache_scan(now);
+  unsigned next = 0;
+  int stale = 0;
+  for (unsigned i = 0; i < hw_cache.count; i++) {
+    HwChip *c = &hw_cache.chips[i];
+    char power[48];
+    if (c->status >= 0 && read_fd_line(c->status, power, sizeof power) &&
+        !strcmp(power, "suspended")) {
+      stale = 1;
+      continue;
+    }
+    for (unsigned j = 0; j < c->ntemps; j++) {
+      U temp = amount_fd(c->temp_fd[j]);
+      if (temp == NA) {
+        stale = 1;
+        continue;
+      }
+      Probe local = {0};
+      emit_temp(c->dir, c->chip, c->channel[j], c->gpu, c->inode, now,
+                next < MAX_ROWS ? &probes[next++] : &local, temp);
+    }
+    if (c->gpu) {
+      gpu_row("Power", amount_fd(c->power_fd), 1000000, "W");
+      gpu_row("Fan", amount_fd(c->fan_fd), 1, "RPM");
+      gpu_row("Core clock", amount_fd(c->freq1_fd), 1000000, "MHz");
+      gpu_row("Memory clock", amount_fd(c->freq2_fd), 1000000, "MHz");
+    }
+  }
+  if (stale)
+    hw_cache.valid = 0;
+#endif
   if (staging.battery[0])
     row(PAGE_SENSORS, "%s", staging.battery);
   if (!staging.page[PAGE_SENSORS].len)
     row(PAGE_SENSORS, "No readable hardware sensors");
 }
+#ifndef METRICS_FIXTURE
+static struct {
+  int card, status, busy, vram_used, vram_total;
+  struct timespec dir_mtime;
+  int valid;
+} gpu_cache = {.status = -1, .busy = -1, .vram_used = -1, .vram_total = -1};
+
+static void gpu_cache_clear(void) {
+  close_fd(&gpu_cache.status);
+  close_fd(&gpu_cache.busy);
+  close_fd(&gpu_cache.vram_used);
+  close_fd(&gpu_cache.vram_total);
+  gpu_cache.valid = 0;
+}
+#endif
 static void graphics(void) {
   staging.page[PAGE_GPU].len = 0;
   V[M_GPU] = NA;
+#ifndef METRICS_FIXTURE
+  struct stat dst;
+  if (gpu_cache.valid && stat(ROOT "/sys/class/drm", &dst) == 0 &&
+      dst.st_mtim.tv_sec == gpu_cache.dir_mtime.tv_sec &&
+      dst.st_mtim.tv_nsec == gpu_cache.dir_mtime.tv_nsec) {
+    char status[32];
+    if (gpu_cache.status >= 0 &&
+        read_fd_line(gpu_cache.status, status, sizeof status) &&
+        !strcmp(status, "suspended")) {
+      gpu_cache_clear();
+    } else {
+      U busy = amount_fd(gpu_cache.busy);
+      U used_bytes = amount_fd(gpu_cache.vram_used);
+      U total = amount_fd(gpu_cache.vram_total);
+      if ((gpu_cache.busy < 0 || busy != NA) &&
+          (gpu_cache.vram_used < 0 || used_bytes != NA)) {
+        if (busy <= 100)
+          V[M_GPU] = busy;
+        row(PAGE_GPU, "AMD GPU   card%d", gpu_cache.card);
+        if (busy <= 100)
+          row(PAGE_GPU, "Activity   %lu%%", busy);
+        else
+          row(PAGE_GPU, "Activity unavailable");
+        if (total != NA && used_bytes <= total)
+          row(PAGE_GPU, "VRAM   %.2f / %.2f GiB", used_bytes / 1073741824.,
+              total / 1073741824.);
+        return;
+      }
+      gpu_cache_clear();
+    }
+  }
+  gpu_cache_clear();
+#endif
   DIR *d = opendir(ROOT "/sys/class/drm");
   struct dirent *e;
   while (d && (e = readdir(d))) {
@@ -661,7 +1084,28 @@ static void graphics(void) {
       close(fd);
       continue;
     }
+#ifndef METRICS_FIXTURE
+    struct stat drm_st;
+    if (stat(ROOT "/sys/class/drm", &drm_st) == 0) {
+      gpu_cache.card = card;
+      gpu_cache.dir_mtime = drm_st.st_mtim;
+      gpu_cache.status = openat(fd, "device/power/runtime_status", O_RDONLY | O_CLOEXEC);
+      gpu_cache.busy = openat(fd, "device/gpu_busy_percent", O_RDONLY | O_CLOEXEC);
+      gpu_cache.vram_used = openat(fd, "device/mem_info_vram_used", O_RDONLY | O_CLOEXEC);
+      gpu_cache.vram_total = openat(fd, "device/mem_info_vram_total", O_RDONLY | O_CLOEXEC);
+      gpu_cache.valid = 1;
+    }
+    U busy = gpu_cache.valid ? amount_fd(gpu_cache.busy)
+                             : amount(fd, "device/gpu_busy_percent");
+    U used_bytes = gpu_cache.valid ? amount_fd(gpu_cache.vram_used)
+                                   : amount(fd, "device/mem_info_vram_used");
+    U total = gpu_cache.valid ? amount_fd(gpu_cache.vram_total)
+                              : amount(fd, "device/mem_info_vram_total");
+#else
     U busy = amount(fd, "device/gpu_busy_percent");
+    U used_bytes = amount(fd, "device/mem_info_vram_used");
+    U total = amount(fd, "device/mem_info_vram_total");
+#endif
     if (busy <= 100)
       V[M_GPU] = busy;
     row(PAGE_GPU, "AMD GPU   card%d", card);
@@ -669,8 +1113,6 @@ static void graphics(void) {
       row(PAGE_GPU, "Activity   %lu%%", busy);
     else
       row(PAGE_GPU, "Activity unavailable");
-    U used_bytes = amount(fd, "device/mem_info_vram_used");
-    U total = amount(fd, "device/mem_info_vram_total");
     if (total != NA && used_bytes <= total)
       row(PAGE_GPU, "VRAM   %.2f / %.2f GiB", used_bytes / 1073741824.,
           total / 1073741824.);
@@ -689,18 +1131,40 @@ void metrics_collect(U now_ms, int reset) {
     net.n = disks.n = 0;
     mounts = thermals = charge = 0;
     memset(probes, 0, sizeof probes);
+#ifndef METRICS_FIXTURE
+    for (unsigned j = 0; j < FD_COUNT; j++)
+      close_fd(&proc_fds[j]);
+    if (freq_fds_init) {
+      for (unsigned j = 0; j < MAX_CPU; j++)
+        close_fd(&freq_fds[j]);
+    }
+    close_fd(&net_sock);
+    close_fd(&sys_block_fd);
+    hw_cache_clear();
+    gpu_cache_clear();
+#endif
   }
   char buf[64];
   V[M_UPTIME] = NA;
+#ifndef METRICS_FIXTURE
+  if (line_cached(FD_UPTIME, ROOT "/proc/uptime", buf, sizeof buf)) {
+#else
   if (line(buf, sizeof buf, ROOT "/proc/uptime")) {
+#endif
     buf[strcspn(buf, ".")] = 0;
     V[M_UPTIME] = num(buf);
   }
   processors();
   memory();
+#ifndef METRICS_FIXTURE
+  V[M_CPU_PSI] = psi_slot(FD_PSI_CPU, ROOT "/proc/pressure/cpu");
+  V[M_MEM_PSI] = psi_slot(FD_PSI_MEM, ROOT "/proc/pressure/memory");
+  V[M_IO_PSI] = psi_slot(FD_PSI_IO, ROOT "/proc/pressure/io");
+#else
   V[M_CPU_PSI] = psi(ROOT "/proc/pressure/cpu");
   V[M_MEM_PSI] = psi(ROOT "/proc/pressure/memory");
   V[M_IO_PSI] = psi(ROOT "/proc/pressure/io");
+#endif
   pressure(PAGE_CPU, V[M_CPU_PSI]);
   pressure(PAGE_MEMORY, V[M_MEM_PSI]);
   if (now_ms >= mounts) {
