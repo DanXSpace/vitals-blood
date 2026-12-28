@@ -54,7 +54,11 @@ typedef struct {
 static Snapshot *pending, *published, *view;
 static bool pending_ready;
 static Counter *before;
-static unsigned before_count;
+static unsigned before_count, before_cap;
+static unsigned *group_scratch;
+static unsigned group_cap;
+static char *worker_reply;
+static size_t worker_reply_cap;
 static U last_time, last_awake;
 static const char *message = "";
 static int events = -1;
@@ -132,7 +136,13 @@ void proc_shutdown(void) {
   pending = published = view = NULL;
   free(before);
   before = NULL;
-  before_count = 0;
+  before_count = before_cap = 0;
+  free(group_scratch);
+  group_scratch = NULL;
+  group_cap = 0;
+  free(worker_reply);
+  worker_reply = NULL;
+  worker_reply_cap = 0;
   last_time = last_awake = 0;
   user_filled = 0;
   passwd_valid = false;
@@ -441,6 +451,9 @@ static bool gather(Snapshot *s, U elapsed, unsigned *cap, bool cache) {
   uid_t uid = getuid();
   bool sorted = true;
   unsigned cursor = 0;
+  if (!*cap && !grow(&s->rows, cap, before_count ? before_count + 64 : 256))
+    goto failed;
+  int dfd = dirfd(dir);
   struct dirent *e;
   for (;;) {
     errno = 0;
@@ -450,17 +463,20 @@ static bool gather(Snapshot *s, U elapsed, unsigned *cap, bool cache) {
         goto failed;
       break;
     }
-    if (!isdigit((unsigned char)e->d_name[0]))
+    const char *dn = e->d_name;
+    if (dn[0] < '0' || dn[0] > '9')
+      continue;
+    size_t len = 0;
+    pid_t pid = 0;
+    while (dn[len] >= '0' && dn[len] <= '9' && len < 16)
+      pid = pid * 10 + (dn[len++] - '0');
+    if (len >= 16 || dn[len])
       continue;
     if (!grow(&s->rows, cap, s->count + 1))
       goto failed;
     char path[32];
-    size_t len = strnlen(e->d_name, 16);
-    if (len >= 16)
-      continue;
-    memcpy(path, e->d_name, len);
+    memcpy(path, dn, len);
     memcpy(path + len, "/stat", 6);
-    pid_t pid = atoi(e->d_name);
     Handles temp = {0};
     Handles *h = &temp;
     for (unsigned j = 0; j < 8 && j < slots; j++) {
@@ -472,18 +488,19 @@ static bool gather(Snapshot *s, U elapsed, unsigned *cap, bool cache) {
       if (!slot->pid && h == &temp)
         h = slot;
     }
-    Row p = {0};
+    Row *p = &s->rows[s->count];
+    memset(p, 0, sizeof *p);
     bool kt = false;
-    if (!h->pid || !read_stat(h->stat, &p, dirfd(dir), path, h->kthread, &kt)) {
+    if (!h->pid || !read_stat(h->stat, p, dfd, path, h->kthread, &kt)) {
       retire(h);
-      int fd = openat(dirfd(dir), path, O_RDONLY | O_CLOEXEC);
+      int fd = openat(dfd, path, O_RDONLY | O_CLOEXEC);
       if (fd < 0) {
         if (fd_pressure())
           goto failed;
         continue;
       }
       *h = (Handles){pid, fd, -1, false, false};
-      if (!read_stat(fd, &p, -1, NULL, false, &kt)) {
+      if (!read_stat(fd, p, -1, NULL, false, &kt)) {
         retire(h);
         continue;
       }
@@ -491,25 +508,25 @@ static bool gather(Snapshot *s, U elapsed, unsigned *cap, bool cache) {
     h->kthread = kt;
     h->seen = true;
     memcpy(path + len, "/io", 4);
-    if (p.uid != uid && h->io >= 0) {
+    if (p->uid != uid && h->io >= 0) {
       close(h->io);
       h->io = -1;
     }
-    if (p.uid == uid) {
+    if (p->uid == uid) {
       errno = 0;
-      p.sample.bytes = io_bytes(h, dirfd(dir), path);
-      if (cache && p.sample.bytes == NA && fd_pressure()) {
+      p->sample.bytes = io_bytes(h, dfd, path);
+      if (cache && p->sample.bytes == NA && fd_pressure()) {
         if (h == &temp)
           retire(h);
         errno = EMFILE;
         goto failed;
       }
     } else
-      p.sample.bytes = NA;
+      p->sample.bytes = NA;
     if (s->count && s->rows[s->count - 1].sample.pid > pid)
       sorted = false;
-    measure(&p, elapsed, &cursor);
-    s->rows[s->count++] = p;
+    measure(p, elapsed, &cursor);
+    s->count++;
     if (h == &temp)
       retire(h);
   }
@@ -527,7 +544,7 @@ failed:
     return false;
   }
 }
-static void map_windows(Snapshot *s);
+static void map_windows(Snapshot *s, bool reuse_reply);
 static bool group_rows(Snapshot *s, unsigned *cap);
 void proc_collect(void) {
   Snapshot *s = calloc(1, sizeof *s);
@@ -554,16 +571,25 @@ void proc_collect(void) {
   }
   unsigned n = s->count;
   s->raw_count = n;
-  map_windows(s);
+  map_windows(s, true);
   if (!group_rows(s, &cap))
     goto failed;
-  Counter *c = malloc(n * sizeof *c);
-  if (c)
+  if (n > before_cap) {
+    Counter *c = realloc(before, n * sizeof *c);
+    if (!c) {
+      free(before);
+      before = NULL;
+      before_cap = before_count = 0;
+    } else {
+      before = c;
+      before_cap = n;
+    }
+  }
+  if (before) {
     for (unsigned i = 0; i < n; i++)
-      c[i] = s->rows[i].sample;
-  free(before);
-  before = c;
-  before_count = c ? n : 0;
+      before[i] = s->rows[i].sample;
+    before_count = n;
+  }
   last_time = t;
   last_awake = awake;
   pending = s;
@@ -573,7 +599,7 @@ failed:
   clear_handles();
   free(before);
   before = NULL;
-  before_count = 0;
+  before_count = before_cap = 0;
   last_time = last_awake = 0;
 }
 
@@ -876,20 +902,34 @@ static bool same_windows(const Window *a, unsigned an, const Window *b,
     return false;
   for (unsigned i = 0; i < an; i++) {
     if (a[i].owner != b[i].owner || a[i].address != b[i].address ||
-        a[i].workspace != b[i].workspace || strcmp(a[i].name, b[i].name) ||
-        strcmp(a[i].title, b[i].title))
+        a[i].workspace != b[i].workspace || strcmp(a[i].name, b[i].name))
       return false;
   }
   return true;
 }
-static bool fetch_windows(Snapshot *s, bool mark_apps, bool *new_app) {
+static bool fetch_windows(Snapshot *s, bool mark_apps, bool *new_app,
+                          bool reuse_reply) {
   size_t limit = 1024 * 1024;
-  char *reply = malloc(limit);
-  if (!reply)
-    return false;
+  char *reply = NULL;
+  if (reuse_reply) {
+    if (worker_reply_cap < limit) {
+      char *buf = malloc(limit);
+      if (!buf)
+        return false;
+      free(worker_reply);
+      worker_reply = buf;
+      worker_reply_cap = limit;
+    }
+    reply = worker_reply;
+  } else {
+    reply = malloc(limit);
+    if (!reply)
+      return false;
+  }
   json_object *list =
       query("j/clients", reply, limit) ? json_tokener_parse(reply) : NULL;
-  free(reply);
+  if (!reuse_reply)
+    free(reply);
   if (!json_object_is_type(list, json_type_array)) {
     if (list)
       json_object_put(list);
@@ -929,8 +969,8 @@ static bool fetch_windows(Snapshot *s, bool mark_apps, bool *new_app) {
   qsort(s->windows, s->window_count, sizeof(Window), window_order);
   return true;
 }
-static void map_windows(Snapshot *s) {
-  if (!fetch_windows(s, true, NULL))
+static void map_windows(Snapshot *s, bool reuse_reply) {
+  if (!fetch_windows(s, true, NULL, reuse_reply))
     return;
   for (unsigned j = 0; j < s->window_count; j++) {
     Row *p = lookup(s->rows, s->count, s->windows[j].owner);
@@ -948,7 +988,7 @@ int proc_refresh_windows(void) {
   }
   Snapshot probe = {.rows = published->rows, .raw_count = published->raw_count};
   bool new_app = false;
-  bool ok = fetch_windows(&probe, false, &new_app);
+  bool ok = fetch_windows(&probe, false, &new_app, true);
   bool unchanged = ok && !new_app &&
                    same_windows(probe.windows, probe.window_count,
                                 published->windows, published->window_count);
@@ -972,7 +1012,7 @@ static U focus(const Row *p, U j) {
   if (!owner)
     return result("Missing window owner", false);
   Snapshot current = {0};
-  map_windows(&current);
+  map_windows(&current, false);
   bool matched = false;
   for (unsigned k = 0; k < current.window_count; k++)
     if (!window_order(current.windows + k, w)) {
@@ -1019,16 +1059,20 @@ static bool group_rows(Snapshot *s, unsigned *cap) {
   unsigned n = s->count;
   if (!n)
     return true;
-  unsigned *group = calloc(n, sizeof *group);
-  if (!group)
-    return false;
+  if (n > group_cap) {
+    unsigned *g = realloc(group_scratch, n * sizeof *g);
+    if (!g)
+      return false;
+    group_scratch = g;
+    group_cap = n;
+  }
+  unsigned *group = group_scratch;
+  memset(group, 0, n * sizeof *group);
   unsigned ng = 0;
   for (unsigned i = 0; i < n; i++)
     ng += s->rows[i].sample.app;
-  if (!grow(&s->rows, cap, n + ng)) {
-    free(group);
+  if (!grow(&s->rows, cap, n + ng))
     return false;
-  }
   for (unsigned i = 0; i < n; i++) {
     Row *p = s->rows + i;
     if (!p->sample.app)
@@ -1068,6 +1112,7 @@ static bool group_rows(Snapshot *s, unsigned *cap) {
   }
   // Budget small proportional-memory reads within the two-second scan.
   U deadline = ns() + 200000;
+  uid_t my_uid = getuid();
   for (unsigned i = 0; i < n; i++) {
     Row *p = s->rows + i;
     if (!p->root)
@@ -1076,7 +1121,7 @@ static bool group_rows(Snapshot *s, unsigned *cap) {
     Row *g = s->rows + group[owner - s->rows];
     if (g->pss == NA)
       continue;
-    if (p->uid == getuid() && g->rss < 128 * 1024 && ns() < deadline) {
+    if (p->uid == my_uid && g->rss < 128 * 1024 && ns() < deadline) {
       int dir = directory(p->sample.pid);
       if (same_identity(dir, p))
         p->pss = pss(dir);
@@ -1085,6 +1130,5 @@ static bool group_rows(Snapshot *s, unsigned *cap) {
     }
     g->pss = total(g->pss, p->pss);
   }
-  free(group);
   return true;
 }
