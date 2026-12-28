@@ -532,7 +532,7 @@ static bool gather(Snapshot *s, U elapsed, unsigned *cap, bool cache) {
   }
   closedir(dir);
   sweep();
-  if (!sorted)
+  if (!sorted && s->count > 1)
     qsort(s->rows, s->count, sizeof(Row), by_pid);
   users(s->rows, s->count);
   return true;
@@ -1007,7 +1007,8 @@ static bool fetch_windows(Snapshot *s, bool mark_apps, bool *new_app,
     s->window_count++;
   }
   json_object_put(list);
-  qsort(s->windows, s->window_count, sizeof(Window), window_order);
+  if (s->window_count > 1)
+    qsort(s->windows, s->window_count, sizeof(Window), window_order);
   return true;
 }
 static void map_windows(Snapshot *s, bool reuse_reply) {

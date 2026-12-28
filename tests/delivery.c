@@ -32,6 +32,7 @@ const Evidence *metrics_evidence(void) {
 }
 void metrics_publish(void) { ready = staged; }
 void metrics_acquire(void) { visible = ready; }
+void metrics_shutdown(void) {}
 uint64_t metric_staged(uint64_t key, uint64_t index) { return staged; }
 void proc_collect(void) {}
 void proc_shutdown(void) {}

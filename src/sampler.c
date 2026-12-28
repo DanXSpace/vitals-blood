@@ -208,6 +208,7 @@ void vt_stop(void) {
   notify();
   pthread_join(worker, NULL);
   proc_shutdown();
+  metrics_shutdown();
   if (ready >= 0) {
     close(ready);
     ready = -1;

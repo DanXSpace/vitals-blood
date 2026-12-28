@@ -96,7 +96,8 @@ int main(int argc, char **argv) {
 
     for (int i = 0; i < 2; i++) {
       window(&host.frames[i], 1261, 1390);
-      int mrows = (int)((MAP_BUDGET / 2) / ((size_t)1261 * 4));
+      int rows = BAND_BYTES / (1261 * 4);
+      int mrows = ((int)((MAP_BUDGET / 2) / ((size_t)1261 * 4)) / rows) * rows;
       size_t map_sz = (size_t)mrows * 1261 * 4;
       host.frames[i].pixels = mmap(NULL, map_sz, PROT_READ | PROT_WRITE,
                                    MAP_SHARED, host.frames[i].fd, 0);
@@ -104,9 +105,11 @@ int main(int argc, char **argv) {
       host.frames[i].map_size = map_sz;
       host.frames[i].map_rows = mrows;
     }
-    for (int tick = 0; tick < 6; tick++) {
+    for (int tick = 0; tick < 8; tick++) {
       Frame *f = &host.frames[tick % 2];
-      draw(f, tick);
+      draw(f, tick < 4 ? tick : 3);
+      if (tick >= 4)
+        vt_box(20 + tick * 7, 45, 1, 88, 1);
       assert(rasterize(f));
       free(frames[2].ops);
       frames[2].ops = NULL;
