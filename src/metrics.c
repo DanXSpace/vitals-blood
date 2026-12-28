@@ -150,7 +150,6 @@ static int proc_fds[FD_COUNT] = {-1, -1, -1, -1, -1, -1, -1, -1, -1};
 static int freq_fds[MAX_CPU];
 static int freq_fds_init;
 static int net_sock = -1;
-static int sys_block_fd = -1;
 
 static void close_fd(int *fd) {
   if (*fd >= 0) {
@@ -456,6 +455,90 @@ static void bytes(char *out, U n) {
   }
   snprintf(out, 24, "%.1f %c%s", size, units[i], i ? "iB" : "");
 }
+static U parse_u64(const char **sp) {
+  const char *s = *sp;
+  while (*s == ' ' || *s == '\t')
+    s++;
+  if (*s < '0' || *s > '9')
+    return NA;
+  U v = 0;
+  while (*s >= '0' && *s <= '9')
+    v = v * 10 + (U)(*s++ - '0');
+  *sp = s;
+  return v;
+}
+static void skip_cols(const char **sp, unsigned n) {
+  const char *s = *sp;
+  for (unsigned i = 0; i < n; i++) {
+    while (*s == ' ' || *s == '\t')
+      s++;
+    while (*s && *s != ' ' && *s != '\t')
+      s++;
+  }
+  *sp = s;
+}
+#ifndef METRICS_FIXTURE
+typedef struct {
+  char name[48];
+  int fd;
+} BlockDev;
+static struct {
+  BlockDev dev[MAX_ROWS];
+  unsigned count;
+  struct timespec mtime;
+  int valid;
+} block_cache;
+static void block_cache_clear(void) {
+  for (unsigned i = 0; i < block_cache.count; i++)
+    close_fd(&block_cache.dev[i].fd);
+  block_cache.count = 0;
+  block_cache.valid = 0;
+}
+static void block_cache_refresh(void) {
+  struct stat st;
+  if (block_cache.valid && stat(ROOT "/sys/block", &st) == 0 &&
+      st.st_mtim.tv_sec == block_cache.mtime.tv_sec &&
+      st.st_mtim.tv_nsec == block_cache.mtime.tv_nsec)
+    return;
+  block_cache_clear();
+  DIR *d = opendir(ROOT "/sys/block");
+  if (d && stat(ROOT "/sys/block", &st) == 0) {
+    block_cache.mtime = st.st_mtim;
+    block_cache.valid = 1;
+    struct dirent *e;
+    while ((e = readdir(d)) && block_cache.count < MAX_ROWS) {
+      size_t nlen = strlen(e->d_name);
+      if (!nlen || e->d_name[0] == '.' || nlen >= sizeof block_cache.dev[0].name ||
+          !strncmp(e->d_name, "dm-", 3) || !strncmp(e->d_name, "loop", 4) ||
+          !strncmp(e->d_name, "md", 2) || !strncmp(e->d_name, "zram", 4))
+        continue;
+      char sub[96];
+      memcpy(sub, e->d_name, nlen);
+      memcpy(sub + nlen, "/diskseq", 9);
+      int fd = openat(dirfd(d), sub, O_RDONLY | O_CLOEXEC);
+      if (fd < 0)
+        continue;
+      BlockDev *b = &block_cache.dev[block_cache.count++];
+      memcpy(b->name, e->d_name, nlen + 1);
+      b->fd = fd;
+    }
+  }
+  if (d)
+    closedir(d);
+}
+static U block_diskseq(const char *name) {
+  for (unsigned i = 0; i < block_cache.count; i++) {
+    if (!strcmp(block_cache.dev[i].name, name)) {
+      char val[64];
+      if (read_fd_line(block_cache.dev[i].fd, val, sizeof val))
+        return num(val);
+      block_cache.valid = 0;
+      return NA;
+    }
+  }
+  return NA;
+}
+#endif
 static void traffic(U now, int network) {
   Counters fresh = {.time = now};
   Counters *old = network ? &net : &disks;
@@ -470,8 +553,8 @@ static void traffic(U now, int network) {
                                 raw, sizeof raw);
   if (network && net_sock < 0)
     net_sock = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
-  if (!network && sys_block_fd < 0)
-    sys_block_fd = open(ROOT "/sys/block", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  if (!network)
+    block_cache_refresh();
 #else
   ssize_t raw_len = read_file_buf(
       network ? ROOT "/proc/net/dev" : ROOT "/proc/diskstats", raw, sizeof raw);
@@ -487,48 +570,74 @@ static void traffic(U now, int network) {
     Counter *item = &fresh.item[fresh.n];
     int ok = 0;
     if (network) {
-      if (sscanf(cursor, " %47[^:]: %lu %*s %*s %*s %*s %*s %*s %*s %lu",
-                 item->name, &item->rx, &item->tx) == 3 &&
-          strcmp(item->name, "lo")) {
-        ok = 1;
+      char *colon = strchr(cursor, ':');
+      if (colon) {
+        const char *ns = cursor;
+        while (*ns == ' ' || *ns == '\t')
+          ns++;
+        size_t nlen = (size_t)(colon - ns);
+        if (nlen > 0 && nlen < sizeof item->name) {
+          memcpy(item->name, ns, nlen);
+          item->name[nlen] = 0;
+          if (strcmp(item->name, "lo")) {
+            const char *p = colon + 1;
+            item->rx = parse_u64(&p);
+            skip_cols(&p, 7);
+            item->tx = parse_u64(&p);
+            if (item->rx != NA && item->tx != NA) {
+              ok = 1;
 #ifndef METRICS_FIXTURE
-        if (net_sock >= 0) {
-          struct ifreq ifr;
-          memset(&ifr, 0, sizeof ifr);
-          snprintf(ifr.ifr_name, sizeof ifr.ifr_name, "%s", item->name);
-          item->id = ioctl(net_sock, SIOCGIFINDEX, &ifr) == 0
-                         ? (U)ifr.ifr_ifindex
-                         : NA;
-        } else {
-          snprintf(path, sizeof path, ROOT "/sys/class/net/%s/ifindex",
-                   item->name);
-          item->id = number(path);
-        }
+              if (net_sock >= 0) {
+                struct ifreq ifr;
+                memset(&ifr, 0, sizeof ifr);
+                snprintf(ifr.ifr_name, sizeof ifr.ifr_name, "%s", item->name);
+                item->id = ioctl(net_sock, SIOCGIFINDEX, &ifr) == 0
+                               ? (U)ifr.ifr_ifindex
+                               : NA;
+              } else {
+                snprintf(path, sizeof path, ROOT "/sys/class/net/%s/ifindex",
+                         item->name);
+                item->id = number(path);
+              }
 #else
-        snprintf(path, sizeof path, ROOT "/sys/class/net/%s/ifindex",
-                 item->name);
-        item->id = number(path);
+              snprintf(path, sizeof path, ROOT "/sys/class/net/%s/ifindex",
+                       item->name);
+              item->id = number(path);
 #endif
+            }
+          }
+        }
       }
     } else {
-      if (sscanf(cursor, " %*s %*s %47s %*s %*s %lu %*s %*s %*s %lu",
-                 item->name, &item->rx, &item->tx) == 3 &&
-          strncmp(item->name, "dm-", 3) && strncmp(item->name, "loop", 4) &&
-          strncmp(item->name, "md", 2) && strncmp(item->name, "zram", 4)) {
-        ok = 1;
+      const char *p = cursor;
+      skip_cols(&p, 2);
+      while (*p == ' ' || *p == '\t')
+        p++;
+      const char *ns = p;
+      while (*p && *p != ' ' && *p != '\t')
+        p++;
+      size_t nlen = (size_t)(p - ns);
+      if (nlen > 0 && nlen < sizeof item->name) {
+        memcpy(item->name, ns, nlen);
+        item->name[nlen] = 0;
+        if (strncmp(item->name, "dm-", 3) && strncmp(item->name, "loop", 4) &&
+            strncmp(item->name, "md", 2) && strncmp(item->name, "zram", 4)) {
+          skip_cols(&p, 2);
+          item->rx = parse_u64(&p);
+          skip_cols(&p, 3);
+          item->tx = parse_u64(&p);
+          if (item->rx != NA && item->tx != NA) {
+            ok = 1;
 #ifndef METRICS_FIXTURE
-        if (sys_block_fd >= 0) {
-          char sub[96], val[64];
-          snprintf(sub, sizeof sub, "%s/diskseq", item->name);
-          item->id = attribute(sys_block_fd, sub, val, sizeof val) ? num(val) : NA;
-        } else {
-          snprintf(path, sizeof path, ROOT "/sys/block/%s/diskseq", item->name);
-          item->id = number(path);
-        }
+            item->id = block_diskseq(item->name);
+            (void)path;
 #else
-        snprintf(path, sizeof path, ROOT "/sys/block/%s/diskseq", item->name);
-        item->id = number(path);
+            snprintf(path, sizeof path, ROOT "/sys/block/%s/diskseq",
+                     item->name);
+            item->id = number(path);
 #endif
+          }
+        }
       }
     }
     if (ok && item->id != NA) {
@@ -712,7 +821,7 @@ typedef struct {
   char label[48];
   U limits[2];
   struct timespec modified[2];
-  int has_limit[2];
+  int limit_state[2];
 } Probe;
 static Probe probes[MAX_ROWS];
 
@@ -726,7 +835,7 @@ static void emit_temp(int fd, const char *chip, int channel, int gpu,
   if (fresh) {
     *p = (Probe){.chip = inode, .channel = channel, .refresh = now + 30000};
     p->limits[0] = p->limits[1] = NA;
-    p->has_limit[0] = p->has_limit[1] = 1;
+    p->limit_state[0] = p->limit_state[1] = 1;
     snprintf(key, sizeof key, "temp%d_label", channel);
     if (!attribute(fd, key, p->label, sizeof p->label))
       snprintf(p->label, sizeof p->label, "temp%d", channel);
@@ -746,17 +855,17 @@ static void emit_temp(int fd, const char *chip, int channel, int gpu,
       p->modified[i] = st.st_mtim;
     }
 #else
-    if (!fresh && !p->has_limit[i])
+    if (!fresh && p->limit_state[i] != 1)
       continue;
     if (fstatat(fd, key, &st, 0)) {
       p->limits[i] = NA;
-      p->has_limit[i] = 0;
+      p->limit_state[i] = 0;
     } else if (fresh || p->limits[i] == NA ||
                p->modified[i].tv_sec != st.st_mtim.tv_sec ||
                p->modified[i].tv_nsec != st.st_mtim.tv_nsec) {
       p->limits[i] = amount(fd, key);
       p->modified[i] = st.st_mtim;
-      p->has_limit[i] = 1;
+      p->limit_state[i] = (st.st_mode & 0222) ? 1 : 2;
     }
 #endif
   }
@@ -913,6 +1022,11 @@ static void hw_cache_scan(U now) {
       c->fan_fd = openat(dfd, "fan1_input", O_RDONLY | O_CLOEXEC);
       c->freq1_fd = openat(dfd, "freq1_input", O_RDONLY | O_CLOEXEC);
       c->freq2_fd = openat(dfd, "freq2_input", O_RDONLY | O_CLOEXEC);
+      if (hw_cache.count > 1) {
+        HwChip gpu_chip = *c;
+        *c = hw_cache.chips[0];
+        hw_cache.chips[0] = gpu_chip;
+      }
     }
   }
   closedir(d);
@@ -1139,7 +1253,7 @@ void metrics_collect(U now_ms, int reset) {
         close_fd(&freq_fds[j]);
     }
     close_fd(&net_sock);
-    close_fd(&sys_block_fd);
+    block_cache_clear();
     hw_cache_clear();
     gpu_cache_clear();
 #endif
