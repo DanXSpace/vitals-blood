@@ -1,5 +1,87 @@
 # Vitals for Omarchy
 
-Vitals is a native Wayland system monitor built with Blood for Omarchy. It connects CPU, memory, GPU and storage readings to applications and Hyprland workspaces.
+Vitals is a keyboard-driven system monitor built with [Blood](https://buildwithblood.com/) for Wayland. Trace a CPU spike to an application, narrow the process list to a Hyprland workspace, and jump to the window that owns it.
 
-Version 1.0 is undergoing local verification. No stable build or AUR package has been published. The planned package names are `vitals-blood` and `vitals-blood-bin`.
+![Vitals CPU view showing 60 seconds of activity, processor temperature, and usage and frequency for individual cores](docs/cpu.png)
+
+## What you can investigate
+
+- **Which app is busy?** Group related processes or inspect individual tasks. Sort by CPU, memory or disk I/O, then filter by workspace, user or process state.
+- **Was that a spike or sustained load?** Compare up to 15 minutes of CPU, memory, GPU and storage history. Freeze the display to inspect a sample while collection continues.
+- **Is the machine under pressure?** Check network traffic, storage, temperatures and battery readings. Inspect the evidence behind an Overview warning before acting.
+
+Vitals follows your Omarchy palette and monospace font. It keeps history in memory and stops collecting when you close the window. It needs no daemon, account or upload.
+
+> **Release status** · This is the 1.0 release candidate. No stable release or AUR package has been published. Visible idle CPU averaged 0.524% of one core in the sustained test, above the 0.5% target. See the [measurements and limitations](docs/validation.md).
+
+## Build and run on Omarchy
+
+Use a normal user account in a Wayland session. Install [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25) and put `blood` on your `PATH`. The official compiler requires an x86-64-v3 build machine. The resulting executable targets baseline x86-64.
+
+On Arch, the build tools are Git, Clang, Make and Binutils. Runtime dependencies are `glibc`, `sdl3`, `cairo`, `fontconfig`, `wayland`, `json-c`, `libxkbcommon` and a TrueType font. Use a kernel with pidfd support.
+
+```sh
+git clone https://github.com/DanXSpace/vitals-blood.git
+cd vitals-blood
+make build
+./build/vitals-blood
+```
+
+For a desktop entry and package-managed upgrades, follow the [local Arch packaging guide](packaging/README.md). Choose either `vitals-blood` or `vitals-blood-bin`. The local binary build requires glibc 2.42 or newer. Neither package changes your keybindings.
+
+## Trace a slowdown
+
+1. Press `6` to see CPU history and per-core activity. Use the arrow keys to inspect the graph. Press `Space` to freeze or resume the display.
+2. Press `Esc`, then `2` to open Processes. Press `/`, type `workspace:3 cpu:>10`, and press `Enter` to find tasks using more than 10% of a core on workspace 3.
+3. Press `G` to switch between applications and individual processes. Select a row with `J` or `K` and press `Enter` to inspect it. If several windows match, select one with `H` or `L` and press `F` to focus it.
+
+## Keyboard reference
+
+| Keys | Action |
+| --- | --- |
+| `1` · `2` · `3` · `4` · `5` | Overview, Processes, Network, Storage, Sensors |
+| `6` · `7` · `8` · `9` | CPU, memory, GPU, storage details |
+| `0` · `[` · `]` | Show 60 seconds, 5 minutes or 15 minutes |
+| `I` · `D` | Inspect or dismiss the leading Overview warning |
+| `W` · `G` | Choose a workspace or toggle process grouping |
+| `S` · `R` | Cycle the sort column or reverse its order |
+| `L` · `H` · `E` | Expand, collapse, or open members from group inspection |
+| `?` · `Q` | Show help or quit outside text entry |
+
+Search combines terms separated by spaces, such as `firefox user:alex mem:>1GiB state:sleeping`. Names ignore ASCII case. Numeric limits accept whole percentages or KiB, MiB and GiB. Press `Esc` to clear the query.
+
+For an individual process, `P` suspends or resumes, `T` requests termination and `X` requests a force kill. Confirm separately with `Y` or cancel with `Esc`. **Force killing can lose unsaved work.** Vitals never signals an entire group or escalates automatically.
+
+Outside confirmation, `Y` copies the PID, `A` copies the command and `O` opens the executable directory. Clipboard managers may retain sensitive command arguments.
+
+## Readings and privacy
+
+System CPU spans all logical processors. A process using two cores reads 200%. Memory used equals total less available. P denotes proportional memory. An asterisk marks summed resident memory, which can count shared pages more than once. Small groups get a bounded attempt at proportional readings. A ≥ prefix marks a lower bound when some group members lack a compatible CPU sample. Workspace totals exclude groups shared between workspaces. Filtering shows their full usage. Mapping relies on window ownership and same-user ancestry, so detached workers may remain unassigned. Missing or unprimed readings show a dash. A history gap can mean sleep or a hidden tile.
+
+Activity defaults to one second. Processes and sensors refresh every two seconds, battery every five and mounts every thirty. Desktop events can prompt earlier scans. Hidden views slow to fifteen seconds. Without Hyprland, core metrics work and desktop attribution is unavailable.
+
+## Optional settings
+
+Create `$XDG_CONFIG_HOME/vitals-blood/config.toml` or `~/.config/vitals-blood/config.toml`. Restart to apply. Use the flat subset below, one value per line. Invalid values fall back individually. Font size accepts 11–26, refresh 250–10000 ms and history 1–15 minutes. Small tiles cap scaling to keep actions visible.
+
+```toml
+theme = "omarchy"
+font_size = 14
+refresh_interval_ms = 1000
+history_minutes = 15
+animations = true
+resources = ["cpu", "memory", "gpu", "storage"]
+show_insights = true
+group_by_application = true
+sort_by = "cpu"
+```
+
+## Verification and limits
+
+`make test` uses Python 3, Blood and C fixtures. `make smoke` opens temporary windows and switches focus between test windows. `make present` requires wayland-protocols and a compositor supporting presentation feedback. See the [verification report](docs/validation.md) for measurement instructions. Hardware coverage depends on readable procfs, sysfs and hwmon data. GPU support targets the first awake AMD device. Intel and NVIDIA GPU telemetry is outside this release. Cairo controls currently lack a screen-reader accessibility tree. No X11 backend.
+
+## Inside Vitals
+
+[Blood](src/main.blood) handles navigation, filters, warnings and layout. The C adapters [sample Linux counters](src/metrics.c), [map processes to windows](src/processes.c) and [draw the Wayland interface](src/host.c). See the [design decisions](docs/adr), [glossary](GLOSSARY.md) and [review findings](docs/interrogate.md).
+
+Released under the [MIT licence](LICENSE).

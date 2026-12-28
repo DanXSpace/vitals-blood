@@ -1,0 +1,84 @@
+namespace vitals
+
+fn lo(a:u64,b:u64)->u64 {if a<b {a}else{b}}
+fn hi(a:u64,b:u64)->u64 {if a>b {a}else{b}}
+fn sub(a:u64,b:u64)->u64 {if a>b {a-b}else{0}}
+fn number(s:str)->u64 {try {std.num.parse_u64(s)?}catch{_=>std.u64.MAX}}
+fn lower(s:str)->str {
+    let bytes=std.bytes.of_str(s)
+    for b in mut bytes { if b>=65 && b<=90 { b+=32 } }
+    try {std.text.from_utf8(bytes)?}catch{_=>""}
+}
+fn quantity(s:str,mem:bool)->u64 {
+    let suffix:u64=if s.ends_with("gib") {1048576}else if s.ends_with("mib"){1024}else if s.ends_with("kib"){1}else{0}
+    if mem!=(suffix>0){return std.u64.MAX}
+    let n=number(s[0..sub(s.len(),if mem {3}else{0})])
+    if n>1000000000{return std.u64.MAX}
+    if mem {n*suffix}else{n*10}
+}
+
+struct Config {
+    font:u64=14,period:u64=1000,minutes:u64=15,sort:u64=0
+    grouped:bool=true,insights:bool=true,motion:bool=true,invalid:bool=false
+    issue:str="", order:Vec<u64>
+}
+fn parse_config(data:str)->Config {
+    let c=Config{order:[0,1,2,3]}
+    for line in data.lines(){
+        let body=line.split("#")
+        let pair=body[0].split("=")
+        let k=pair[0].trim()
+        if k.is_empty() || k.starts_with("["){continue}
+        if pair.len()!=2 {c.invalid=true;c.issue=k.clone();continue}
+        let v=lower(pair[1].trim().replace("\"",""))
+        let n=number(v)
+        let flag=v=="true"||v=="false"
+        if k=="font_size" && n>=11 && n<=26 {c.font=n}
+        else if k=="refresh_interval_ms" && n>=250 && n<=10000 {c.period=n}
+        else if k=="history_minutes" && n>=1 && n<=15 {c.minutes=n}
+        else if k=="animations" && flag {c.motion=v=="true"}
+        else if k=="show_insights" && flag {c.insights=v=="true"}
+        else if k=="group_by_application" && flag {c.grouped=v=="true"}
+        else if k=="sort_by" && (v=="cpu"||v=="memory"||v=="io"||v=="name") {
+            c.sort=if v=="cpu"{0}else if v=="memory"{1}else if v=="io"{2}else{3}
+        }else if k=="resources" {
+            let order=Vec.new<u64>()
+            for key in v.replace("[","").replace("]","").replace(" ","").split(","){
+                let id:u64=if key=="cpu"{0}else if key=="memory"{1}else if key=="gpu"{2}else if key=="storage"{3}else{4}
+                if id<4 && !order.contains(id){order.push(id)}else{c.invalid=true;c.issue=k.clone()}
+            }
+            if order.len()==4 {c.order=move order}else{c.invalid=true;c.issue=k.clone()}
+        }else if k!="theme"||v!="omarchy"{c.invalid=true;c.issue=k.clone()}
+    }
+    c
+}
+
+// PSI values and memory availability are hundredths of a percent.
+fn severity(kind:u64,level:u64,pressure:u64,available:u64)->u64 {
+    if level==std.u64.MAX{return 0}
+    if kind==3 {return if level<5{2}else if level<10{1}else{0}}
+    if kind==4 {return lo(level,2)}
+    if pressure>10000{return 0}
+    if kind==0 && level>90 && pressure>=500{return 1}
+    if kind==1 && pressure>=100 {return if available<500{2}else{1}}
+    if kind==2 && pressure>=500{return 1}
+    0
+}
+struct Alert {
+    level:u64=0, candidate:u64=0, since:u64=0, began:u64=0
+    subject:str="", detail:str=""
+    dismissed:bool=false, evidence:u64=0, supporting:u64=0
+}
+fn observe(mut a:Alert,level:u64,value:u64,supporting:u64,hold:u64,now:u64) {
+    if level!=a.candidate {a.candidate=level;a.since=now}
+    if a.level!=level && now>=a.since+if level<a.level {15000}else{hold} {
+        if level==0 {a.dismissed=false}
+        a.began=a.since
+        a.level=level
+    }
+    // During recovery, retain both readings from the last qualifying sample.
+    if level==a.level && level>0 {
+        a.evidence=value
+        a.supporting=supporting
+    }
+}

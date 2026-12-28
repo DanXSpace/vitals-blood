@@ -1,0 +1,165 @@
+namespace vitals
+
+fn page_metric(page:u64)->u64 {match page {2=>4,3=>3,4=>5,_=>0}}
+fn put_lines(mut lines:Vec<str>,content:str,chars:u64){
+    let offset:u64=0
+    loop{
+        if offset>=content.len(){break}
+        let end=content.floor_char_boundary(lo(content.len(),offset+chars))
+        if end<=offset{break}
+        lines.push(content[offset..end].clone())
+        offset=end
+    }
+}
+fn detail(mut s:App,y:u64) needs {Host} {
+    let k=if s.page==6{s.previous}else{page_metric(s.page)}
+    let w=s.w
+    let chars=(w-30)/9
+    let top=y
+    let graph_height=lo(165,sub(s.h,y+185))
+    if k<5 {
+        button(mut s,14,y,7,"< Back",27)
+        text(85,y,14,k+2,title(k))
+        let at=Host.recent(k,s.cursor)
+        let age=if s.cursor==0{"Now"}else{"-${s.cursor}s"}
+        let reading=clip("$age  ${metric_value(k,at)}",sub(w,170)/8)
+        text(hi(152,sub(w,reading.len()*8+24)),y,13,1,reading)
+        top+=25
+        if graph_height>=35 {
+            s.graph=Hit{x:15,y:top,w:w-31,h:graph_height,event:0}
+            let span=s.graph.w-1
+            chart(15,top,span,graph_height,k,s.range)
+            let px=15+((s.range-s.cursor)*span+s.range/2)/s.range
+            Host.box(px,top,1,graph_height,11)
+            top+=graph_height+20
+            text(14,top,12,11,"-${s.range}s")
+            text(w-50,top,12,11,"Now")
+            if w>436 {text(116,top,12,11,"Left / right  Inspect · Space  Live")}
+            top+=29
+        }
+    }
+    let lines=Vec.new<str>()
+    for j in 0..512 {
+        let line=info(k,j)
+        if line.is_empty(){break}
+        put_lines(mut lines,line,chars)
+    }
+    let cores_begin=lines.len()
+    if k==0 && metric(17)!=std.u64.MAX {
+        for j in 0..lo(metric(17),4096){
+            let mhz=Host.metric(19,j)
+            let band=if mhz==std.u64.MAX{"—"}else{"$mhz MHz"}
+            let v=Host.metric(18,j)
+            let id=Host.metric(30,j)
+            lines.push("CPU $id   ${pct(v)}   $band")
+        }
+    }
+    if lines.is_empty() {lines.push("No accessible readings")}
+    let n=hi(1,sub(s.h,top+22)/25)
+    s.scroll=lo(s.scroll,sub(lines.len(),n))
+    for j in 0..n{
+        if j+s.scroll>=lines.len(){break}
+        let yy=top+j*25
+        let l=lines[j+s.scroll].clone()
+        text(14,yy,14,1,l)
+        if k==0 && j+s.scroll>=cores_begin && metric(17)!=std.u64.MAX && w>400 {
+            let a=Host.metric(18,j+s.scroll-cores_begin)
+            Host.box(260,yy-10,w-290,8,8)
+            if a<=100{Host.box(260,yy-10,(w-290)*a/100,8,2)}
+        }
+    }
+    if lines.len()>n{
+        Host.box(w-9,top-13+s.scroll*(n*25)/lines.len(),3,hi(3,n*25*n/lines.len()),7)
+    }
+}
+fn allowed(i:u64,action:u64)->bool needs {Host}{
+    let mask=field(i,14)
+    let bit:u64=1
+    for j in 0..action{bit*=2}
+    (mask/bit)%2==1
+}
+fn action_name(op:u64)->str{
+    match op {0=>"F  Focus window",1=>"T  Terminate",2=>"X  Force kill",3=>"P  Suspend",4=>"P  Resume",5=>"Y  Copy PID",6=>"A  Copy command",_=>"O  Open location"}
+}
+fn inspect(mut s:App) needs {Host}{
+    let i=s.rows[s.selected_row].index
+    let w=s.w
+    let chars=(w-30)/9
+    let pid=field(i,3)
+    let group=field(i,11)==1
+    button(mut s,14,28,7,"< Back",27)
+    text(96,28,13,11,"Snapshot  /  PID $pid")
+    Host.box(14,45,w-28,1,8)
+    ensure_name(mut s.rows[s.selected_row])
+    text(14,75,18,1,clip(s.rows[s.selected_row].name,(w-32)/12))
+    if s.mode==.Confirm {
+        let kill=s.action==2
+        text(14,112,15,9,if kill{"Force kill PID $pid?"}else{"Terminate PID $pid?"})
+        text(14,142,13,1,if kill{"Unsaved work may be lost."}else{"Request a graceful exit."})
+        button(mut s,14,190,9,"Y  Confirm",121)
+        button(mut s,132,190,7,"Esc  Cancel",27)
+        return
+    }
+    let owner=label(i,1,0)
+    let what=if group{"${field(i,4)} processes"}else{process_state(field(i,13))}
+    text(14,101,13,11,clip("$owner  /  $what",chars))
+    let method=if field(i,12)==1{"PSS"}else if group{"Sum RSS*"}else{"RSS"}
+    let short=s.h<490
+    if short{
+        text(14,125,12,2,clip("${process_usage(i)} · $method ${size(field(i,1))} · ${size(field(i,2))}/s",(w-25)/8))
+    }else{
+    text(14,128,14,2,"CPU  ${process_usage(i)} of a core")
+    text(14,152,14,3,"$method  ${size(field(i,1))}")
+    text(14,176,14,6,"Disk  ${size(field(i,2))}/s")
+    }
+    let n=field(i,5)
+    let y:u64=if short {147}else{210}
+    if n>0{
+        let j=s.destination
+        let ws=Host.field(i,6,j)
+        text(14,y,14,1,clip("Workspace $ws  ·  Window ${j+1}/$n",chars))
+        text(14,y+22,13,11,clip(label(i,2,j),chars))
+        if n>1 {
+            button(mut s,14,y+48,7,"H  Prev",130)
+            button(mut s,99,y+48,7,"L  Next",131)
+            if w>350{text(190,y+48,12,11,"Shared totals")}
+            y+=28
+        }
+        y+=48
+    }else{
+        text(14,y,13,11,"No mapped window")
+        y+=29
+    }
+    let x:u64=14
+    for op in 0..8{
+        if !allowed(i,op){continue}
+        if x+144>w {x=14;y+=if short{23}else{30}}
+        button(mut s,x,y,if op==1||op==2 {9}else{7},action_name(op),400+op)
+        x+=150
+    }
+    if group{
+        button(mut s,14,y+36,7,"E  Show member processes",101)
+        if field(i,12)==0&&w>355{text(14,y+66,12,11,"* Shared pages may be counted twice.")}
+    }else if !allowed(i,1){text(14,y+36,12,11,"Protected or inaccessible")}
+}
+fn help(mut s:App) needs {Host}{
+    button(mut s,14,30,7,"< Back",27)
+    text(114,30,16,1,"Shortcuts")
+    let lines:Vec<str>=[
+        "1–5     Switch tabs","6 7 8 9 CPU, memory, GPU, storage",
+        "0 [ ]   60s, 5m, 15m history","J K     Select or scroll","Enter   Inspect selection",
+        "H L     Collapse / expand","G       Grouped / raw","S R     Change / reverse sort",
+        "H L     Prev / next window","E       Show members in inspection",
+        "W       Cycle workspace","F       Focus window","← →     Graph / window",
+        "Space   Freeze / resume","I D     Inspect / dismiss insight","/       Search",
+        "Esc     Return or clear","Q       Quit","Filters · combine with spaces",
+        "user:dan  state:sleeping","cpu:>20  mem:>1GiB","workspace:3  firefox",
+        "CPU %   Per logical CPU","≥ CPU   Measured members only","PSS     Proportional memory","RSS*    May repeat shared pages"
+    ]
+    let n=hi(1,sub(s.h,84)/24)
+    s.scroll=lo(s.scroll,sub(lines.len(),n))
+    for j in 0..n{
+        if s.scroll+j>=lines.len(){break}
+        text(14,64+24*j,13,1,clip(lines[s.scroll+j],(s.w-26)/8))
+    }
+}

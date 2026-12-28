@@ -1,0 +1,7 @@
+ok: built vitals.main -> probe
+executable eviction requested
+tile pixels=819x720
+presentation clock=1 first_ns=333679554986000 flags=0x7 inputs=368 total=3235 discarded=2179 unresolved=0
+window=3.0s submitted=2752 presented=893 changed=866 changed_fps=288.67 median_ms=3.33 p95_ms=3.33
+instrumented launch to presentation 66.329 ms
+distinct successive presented widths=865 rate=288.33/s

@@ -1,0 +1,7 @@
+<!-- SPDX-License-Identifier: MIT -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <rect x="2" y="2" width="60" height="60" rx="12" fill="#191c27"/>
+  <path d="M8 33h10l6-16 10 31 7-21 4 6h11" stroke="#91c9f7"
+    fill="none" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="54" cy="33" r="4" fill="#b4df96"/>
+</svg>

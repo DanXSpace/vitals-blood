@@ -1,0 +1,3 @@
+{"label": "missioncenter", "elapsed": 20.00516314903507, "threads_cpu_pct": 6.823122735021725, "rss_kib": [204980, 206784], "processes": [["missioncenter", "missioncenter-m"], ["missioncenter", "missioncenter-m"]]}
+{"label": "vitals", "elapsed": 20.00219238101272, "threads_cpu_pct": 0.37884089682054845, "rss_kib": [17712, 17904], "processes": [["vitals-blood"], ["vitals-blood"]]}
+{"label": "btop", "elapsed": 20.00189873704221, "threads_cpu_pct": 0.2911786764130596, "rss_kib": [12252, 12280], "processes": [["btop"], ["btop"]]}

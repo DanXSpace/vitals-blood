@@ -1,0 +1,2 @@
+PASS native Wayland launch, drawing, key, UTF-8 input, scaled pointer, close
+ok: switched focus to exact test window, then rejected closed target

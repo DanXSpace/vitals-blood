@@ -1,0 +1,7 @@
+/build/
+/.blood/
+/.local/
+/dist/
+*.o
+/src/build/
+__pycache__/

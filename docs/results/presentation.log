@@ -1,0 +1,31 @@
+ok: built vitals.main -> probe
+executable eviction requested
+tile pixels=1261x1390
+presentation clock=1 first_ns=333655867652000 flags=0x7 inputs=19728 total=1043 discarded=2 unresolved=0
+window=3.0s submitted=900 presented=900 changed=900 changed_fps=300.00 median_ms=3.33 p95_ms=3.33
+instrumented launch to presentation 53.805 ms
+executable preloaded
+tile pixels=1261x1390
+presentation clock=1 first_ns=333659641014000 flags=0x7 inputs=7505 total=1047 discarded=2 unresolved=0
+window=3.0s submitted=900 presented=900 changed=900 changed_fps=300.00 median_ms=3.33 p95_ms=3.33
+instrumented launch to presentation 57.905 ms
+executable eviction requested
+tile pixels=1261x1390
+presentation clock=1 first_ns=333663414378000 flags=0x7 inputs=14374 total=1044 discarded=1 unresolved=0
+window=3.0s submitted=900 presented=900 changed=900 changed_fps=300.00 median_ms=3.33 p95_ms=3.33
+instrumented launch to presentation 61.552 ms
+executable preloaded
+tile pixels=1261x1390
+presentation clock=1 first_ns=333667177740000 flags=0x7 inputs=24207 total=1039 discarded=1 unresolved=0
+window=3.0s submitted=900 presented=900 changed=900 changed_fps=300.00 median_ms=3.33 p95_ms=3.33
+instrumented launch to presentation 55.170 ms
+executable eviction requested
+tile pixels=1261x1390
+presentation clock=1 first_ns=333670971104000 flags=0x7 inputs=44644 total=1032 discarded=1 unresolved=0
+window=3.0s submitted=900 presented=900 changed=900 changed_fps=300.00 median_ms=3.33 p95_ms=3.33
+instrumented launch to presentation 79.413 ms
+executable preloaded
+tile pixels=1261x1390
+presentation clock=1 first_ns=333674721132000 flags=0x7 inputs=1817 total=1046 discarded=1 unresolved=0
+window=3.0s submitted=897 presented=897 changed=897 changed_fps=299.00 median_ms=3.33 p95_ms=3.33
+instrumented launch to presentation 61.031 ms

@@ -1,0 +1,5 @@
+tile pixels=834x720
+presentation clock=1 first_ns=336331953066000 flags=0x7 inputs=367 total=3372 discarded=2305 unresolved=0
+window=3.0s submitted=2877 presented=898 changed=878 changed_fps=292.67 median_ms=3.33 p95_ms=3.33
+instrumented launch to presentation 73.540 ms
+distinct successive presented widths=878 rate=292.67/s

@@ -1,0 +1,32 @@
+ok: built vitals.main -> probe
+private cold set 26 files 13852712 bytes
+cold resident pages 0
+tile pixels=1261x688
+presentation clock=1 first_ns=335125930017000 flags=0x7 inputs=10540 total=1048 discarded=2 unresolved=0
+window=3.0s submitted=901 presented=901 changed=901 changed_fps=300.33 median_ms=3.33 p95_ms=3.33
+instrumented launch to presentation 67.980 ms
+warm resident pages 3394
+tile pixels=1261x688
+presentation clock=1 first_ns=335129710045000 flags=0x7 inputs=31040 total=1040 discarded=2 unresolved=0
+window=3.0s submitted=900 presented=900 changed=900 changed_fps=300.00 median_ms=3.33 p95_ms=3.33
+instrumented launch to presentation 75.243 ms
+cold resident pages 0
+tile pixels=1261x688
+presentation clock=1 first_ns=335133493405000 flags=0x7 inputs=40881 total=1036 discarded=1 unresolved=0
+window=3.0s submitted=900 presented=900 changed=900 changed_fps=300.00 median_ms=3.33 p95_ms=3.33
+instrumented launch to presentation 87.750 ms
+warm resident pages 3394
+tile pixels=1261x688
+presentation clock=1 first_ns=335137250099000 flags=0x7 inputs=12024 total=1048 discarded=2 unresolved=0
+window=3.0s submitted=900 presented=900 changed=900 changed_fps=300.00 median_ms=3.33 p95_ms=3.33
+instrumented launch to presentation 71.049 ms
+cold resident pages 0
+tile pixels=1261x688
+presentation clock=1 first_ns=335141030127000 flags=0x7 inputs=18522 total=1044 discarded=1 unresolved=0
+window=3.0s submitted=900 presented=900 changed=900 changed_fps=300.00 median_ms=3.33 p95_ms=3.33
+instrumented launch to presentation 80.689 ms
+warm resident pages 3394
+tile pixels=1261x688
+presentation clock=1 first_ns=335144773487000 flags=0x7 inputs=24219 total=1042 discarded=2 unresolved=0
+window=3.0s submitted=900 presented=900 changed=900 changed_fps=300.00 median_ms=3.33 p95_ms=3.33
+instrumented launch to presentation 50.997 ms

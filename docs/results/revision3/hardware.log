@@ -1,0 +1,20 @@
+e6251fce59ff685caa59afcef58c08ec9e38b6607010f25ad3a6772f05f7f985  build/vitals-blood
+READY
+MAPPED on virtual CPU
+model name	: Intel Core i7 9xx (Nehalem Class Core i7)
+VmHWM:	   13192 kB
+VmRSS:	   13192 kB
+0: 5.362 ms, 1070 raw 0 groups 0 ready 0 io
+1: 4.442 ms, 1070 raw 0 groups 1070 ready 1005 io
+2: 4.514 ms, 1071 raw 0 groups 1070 ready 1005 io
+3: 4.407 ms, 1071 raw 0 groups 1071 ready 1005 io
+4: 4.478 ms, 1071 raw 0 groups 1071 ready 1005 io
+5: 4.473 ms, 1071 raw 0 groups 1071 ready 1005 io
+6: 4.485 ms, 1071 raw 0 groups 1071 ready 1005 io
+7: 4.388 ms, 1071 raw 0 groups 1071 ready 1005 io
+VmHWM:	   13616 kB
+VmRSS:	   13616 kB
+write_bytes: 0
+Clean shutdown after task churn
+GUEST PASS
+[   25.343940][    T1] reboot: Power down

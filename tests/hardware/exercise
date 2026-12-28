@@ -1,0 +1,41 @@
+set -eu
+export PATH=/usr/bin HOME=/run/test XDG_RUNTIME_DIR=/run/test
+export WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 XDG_CURRENT_DESKTOP=sway
+cd /run/test
+ulimit -n 4096
+verify-battery
+printf 'swaybg_command -\nxwayland disable\ndefault_border none\noutput * mode 1024x720\n' >config
+sway --unsupported-gpu -c /run/test/config &
+sleep 2
+for f in /run/test/sway-ipc.*.sock;do export SWAYSOCK="$f";done
+for f in /run/test/wayland-?;do export WAYLAND_DISPLAY="${f##*/}";done
+test -S "$SWAYSOCK"
+test -S "$WAYLAND_DISPLAY"
+load-test > ready &
+workers=$!
+sleep 2
+grep READY ready
+vitals-blood &
+app=$!
+sleep 3
+swaymsg -rt get_tree | grep -q vitals-blood
+echo "MAPPED on virtual CPU"
+grep -E 'model name' /proc/cpuinfo | head -1
+grep -E 'VmRSS|VmHWM' /proc/$app/status
+echo ready >ready-for-s3
+sleep 4
+swaymsg -rt get_tree | grep -q vitals-blood
+kill -0 "$app"
+proc-bench > observations
+while read -r num cost ms count rest; do
+  test "$count" -ge 1000
+  echo "$num $cost $ms $count $rest"
+done < observations
+grep -E 'VmRSS|VmHWM' /proc/$app/status
+grep -E "^write_bytes: +0$" /proc/$app/io
+kill "$workers"
+wait "$workers" || true
+sleep 4
+swaymsg "[pid=$app] kill"
+wait "$app"
+echo "Clean shutdown after task churn"

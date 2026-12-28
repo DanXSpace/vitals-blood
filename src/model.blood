@@ -1,0 +1,222 @@
+namespace vitals
+@derive(Copy,Eq) enum Mode { Browse, Search, Inspect, Confirm, Help }
+@derive(Copy,Eq) struct Identity { pid:u64=0, start:u64=0, grouped:u64=0 }
+struct Row { index:u64, weight:u64, name:str, identity:Identity, depth:u64=0 }
+struct Space { id:u64, kb:u64=0, cpu:u64=std.u64.MAX, partial_cpu:bool=false, shared:u64=0, rss:bool=false, incomplete:bool=false }
+@derive(Copy) struct Hit {x:u64,y:u64,w:u64,h:u64,event:u64}
+struct App {
+    back_cursor:u64=0, back_scroll:u64=0, back_range:u64=60
+    transition:u64=0, lost:bool=false, rendered:bool=false, back_page:u64=0
+    config:Config, mode:Mode=Mode.Browse, page:u64=0, previous:u64=0
+    rows:Vec<Row>, spaces:Vec<Space>, alerts:Vec<Alert>, hits:Vec<Hit>
+    selected:Identity=Identity{}, expanded:Identity=Identity{}, selected_row:u64=0
+    first:u64=0, visible:u64=1, destination:u64=0, action:u64=0
+    workspace:u64=0, query:str="", message:str="", invalid:bool=false
+    paused:bool=false, hidden:bool=false, ready:bool=false, reverse:bool=false
+    range:u64=60, cursor:u64=0, scroll:u64=0, last:u64=0
+    graph:Hit=Hit{x:0,y:0,w:0,h:0,event:0}, w:u64=0,h:u64=0
+}
+fn create(move cfg:Config)->App {
+    let s=App{config:move cfg,rows:[],spaces:[],alerts:[],hits:[]}
+    for i in 0..5 {s.alerts.push(Alert{})}
+    if s.config.invalid {s.message="Invalid setting ${s.config.issue} · using default"}
+    s
+}
+fn identity(i:u64)->Identity needs {Host} {
+    Identity{pid:field(i,3),start:field(i,7),grouped:field(i,11)}
+}
+fn process_state(n:u64)->str {
+    match n {82=>"running",83=>"sleeping",68=>"waiting",90=>"zombie",84=>"stopped",116=>"traced",73=>"idle",_=>"unknown"}
+}
+fn window_in(i:u64,ws:u64)->bool needs {Host} {
+    if ws==0{return true}
+    for j in 0..field(i,5) {if Host.field(i,6,j)==ws{return true}}
+    false
+}
+fn match_filter(i:u64,name:str,terms:Vec<str>)->bool needs {Host} {
+    for term in terms {
+        if term.is_empty(){continue}
+        let p=term.split(":")
+        if p.len()==1 {if !lower(name).contains(term){return false};continue}
+        if p.len()!=2{return false}
+        let v=p[1].clone()
+        if p[0]=="workspace" {if !window_in(i,number(v)){return false}}
+        else if p[0]=="user" {if lower(label(i,1,0))!=v{return false}}
+        else if p[0]=="state" {if process_state(field(i,13))!=v{return false}}
+        else {
+            let m=p[0]=="mem"
+            let n=field(i,if m{1}else{0})
+            if n==std.u64.MAX||v.len()<2{return false}
+            let limit=quantity(v[1..v.len()],m)
+            if v.starts_with(">"){if n<=limit{return false}}else if n>=limit||(!m&&field(i,15)==1){return false}
+        }
+    }
+    true
+}
+fn valid_filter(terms:Vec<str>)->bool {
+    for term in terms{
+        let p=term.split(":")
+        if p.len()==1 {continue}
+        if p.len()!=2||p[1].is_empty(){return false}
+        let v=p[1].clone()
+        if p[0]=="workspace" {if number(v)==std.u64.MAX||number(v)==0{return false}}
+        else if p[0]=="user" {continue}
+        else if p[0]=="state" {
+            let known=false
+            for code in [82u64,83,68,90,84,116,73,0] {if v==process_state(code){known=true}}
+            if !known{return false}
+        }
+        else if p[0]=="mem"||p[0]=="cpu" {
+            if !(v.starts_with(">")||v.starts_with("<"))||quantity(v[1..v.len()],p[0]=="mem")==std.u64.MAX{return false}
+        }else{return false}
+    }
+    true
+}
+fn add_space(mut spaces:Vec<Space>,i:u64) needs {Host} {
+    let count=field(i,5)
+    for j in 0..count{
+        let id=Host.field(i,6,j)
+        let seen=false
+        for k in 0..j {if Host.field(i,6,k)==id{seen=true}}
+        if seen||id==0 {continue}
+        let slot=spaces.len()
+        for k in 0..spaces.len(){if spaces[k].id==id{slot=k;break}}
+        if slot==spaces.len(){spaces.push(Space{id})}
+        if !window_in_exclusively(i,id) {spaces[slot].shared+=1;continue}
+        let cpu=field(i,0)
+        if cpu==std.u64.MAX||field(i,15)==1{spaces[slot].partial_cpu=true}
+        if cpu!=std.u64.MAX{
+            if spaces[slot].cpu==std.u64.MAX{spaces[slot].cpu=0}
+            spaces[slot].cpu+=cpu
+        }
+        if field(i,1)==std.u64.MAX{spaces[slot].incomplete=true}
+        else {spaces[slot].kb+=field(i,1)}
+        if field(i,12)==0{spaces[slot].rss=true}
+    }
+}
+fn window_in_exclusively(i:u64,id:u64)->bool needs {Host}{
+    for j in 0..field(i,5){if Host.field(i,6,j)!=id{return false}}
+    true
+}
+fn row(i:u64,sort:u64,move name:str)->Row needs {Host}{
+    let n=field(i,sort)
+    Row{index:i,name:move name,identity:identity(i),weight:if n==std.u64.MAX{0}else{n+1}}
+}
+// The row index belongs to the pinned process snapshot until the next rebuild.
+fn ensure_name(mut r:Row) needs {Host}{
+    if r.name.is_empty(){r.name=label(r.index,0,0)}
+}
+fn rebuild(mut s:App) needs {Host} {
+    let terms=lower(s.query).split(" ")
+    s.invalid=!valid_filter(terms)
+    s.spaces.clear()
+    let sort=s.config.sort
+    let need_names=sort==3 || !s.query.is_empty()
+    let rows=Vec.new<Row>()
+    for i in 0..Host.count(){
+        let group=field(i,11)==1
+        if group {add_space(mut s.spaces,i)}
+        if s.invalid||!window_in(i,s.workspace){continue}
+        if s.config.grouped {if !group && field(i,10)!=0{continue}}else if group{continue}
+        let name=if need_names{label(i,0,0)}else{""}
+        if !s.query.is_empty()&&!match_filter(i,name,terms){continue}
+        rows.push(row(i,sort,move name))
+    }
+    let ascending=s.reverse
+    rows.sort_by(|a:Row,b:Row| -> std.Ordering {
+        let equal=if sort==3 {a.name==b.name}else{a.weight==b.weight}
+        let before=if sort==3 {a.name<b.name}else{a.weight>b.weight}
+        if equal {if a.index<b.index{.Less}else if a.index>b.index{.Greater}else{.Equal}}
+        else if before!=ascending{.Less}else{.Greater}
+    })
+    s.rows.clear()
+    s.selected_row=0
+    for r in move rows{
+        let id=r.identity
+        s.rows.push(move r)
+        if id.grouped==1 && id==s.expanded {
+            append_members(mut s,id.pid)
+        }
+    }
+    if !s.lost && s.selected.pid==0 && !s.rows.is_empty(){s.selected=s.rows[0].identity}
+    for k in 0..s.rows.len() {if s.rows[k].identity==s.selected{s.selected_row=k;return}}
+    if s.selected.pid!=0 {s.lost=true;s.selected=Identity{};s.message="Selection exited or was filtered out. Select again."}
+}
+fn diagnose(mut s:App) needs {Host}{
+    let unseen:u64=0
+    while unseen<3602 && Host.sample(unseen,99)>s.last {unseen+=1}
+    while unseen>0 {
+        unseen-=1
+        evaluate(mut s,unseen)
+    }
+}
+fn evaluate(mut s:App,n:u64) needs {Host}{
+    let now=Host.sample(n,99)
+    if now==s.last{return}
+    let gap=now>s.last+s.config.period*2+200
+    s.last=now
+    for k in 0..5 {
+        let level=if k==0{Host.sample(n,0)}else if k==3{Host.sample(n,26)}else if k==4{Host.sample(n,21)}else{Host.sample(n,k+8)}
+        let psi=if k<3{Host.sample(n,k+8)}else{0}
+        let missing=level==std.u64.MAX||psi==std.u64.MAX
+        if gap||missing {
+            // Unknown time cannot count toward recovery or escalation.
+            let muted=s.alerts[k].dismissed
+            let prior=if muted{s.alerts[k].level}else{0u64}
+            let subject=s.alerts[k].subject.clone()
+            s.alerts[k]=Alert{dismissed:muted,level:prior,candidate:prior,subject:move subject}
+            if missing{continue}
+        }
+        let hold:u64=if k==0{60000}else if k==4{2000}else{10000}
+        let available=if k==1{Host.sample(n,27)}else{0u64}
+        let rank=severity(k,level,psi,available)
+        let detail=""
+        if k>=3 && rank>0 {
+            detail=sample_label(n,if k==3{20}else{21})
+            let subject=if k==3{detail.clone()}else{sample_label(n,31)}
+            if subject!=s.alerts[k].subject {s.alerts[k]=Alert{subject:move subject}}
+        }
+        observe(mut s.alerts[k],rank,level,if k==0{psi}else{available},hold,now)
+        if k>=3 && rank>0 && rank==s.alerts[k].level {s.alerts[k].detail=move detail}
+    }
+}
+fn alert_index(s:App)->u64{
+    if s.config.insights{
+        for n in 0..2 {for k in 0..5 {
+            if !s.alerts[k].dismissed&&s.alerts[k].level==2-n{return k}
+        }}
+    }
+    5
+}
+
+// Parent PIDs can exceed child PIDs after wraparound. Traverse the group
+// from its verified owner, with bounded depth and one visit per member.
+struct Member { index:u64, parent:u64, pid:u64, used:bool=false }
+fn append_members(mut s:App,root:u64) needs {Host}{
+    let members=Vec.new<Member>()
+    for i in 0..Host.count(){
+        if field(i,11)==0 && field(i,10)==root {
+            let pid=field(i,3)
+            members.push(Member{index:i,pid,parent:if pid==root{0}else{field(i,9)}})
+        }
+    }
+    let parent=Vec.filled<u64>(66,0)
+    let cursor=Vec.filled<u64>(66,0)
+    let d:u64=0
+    loop{
+        if cursor[d]>=members.len(){
+            if d==0{break}
+            d-=1
+            continue
+        }
+        let j=cursor[d]
+        cursor[d]+=1
+        if members[j].used||members[j].parent!=parent[d]{continue}
+        members[j].used=true
+        let i=members[j].index
+        let member=row(i,s.config.sort,"")
+        member.depth=d+1
+        s.rows.push(move member)
+        if d<65 {d+=1;parent[d]=members[j].pid;cursor[d]=0}
+    }
+}

@@ -1,0 +1,28 @@
+cd src && blood check
+ok: check
+mkdir -p build
+cd src && blood test
+note: test verdict cache disabled for .: native link inputs could not be proved
+ok listed=0 picked=4 executed=4 passed=4 failed=0 skipped=0 refused=0
+cc -DDELIVERY_FIXTURE -O2 -pthread tests/delivery.c src/sampler.c -o build/delivery
+build/delivery
+bounded delivery, history during pause and prompt shutdown passed
+python3 src/tests/metrics.py
+Linux metric fixtures passed
+PASS memory accounting with separate cache
+python3 tests/app.py
+ok: built vitals.main -> probe
+PASS user workflow
+PASS desktop and tiled view navigation, search, expansion and pause
+PASS clicked CPU inspection, frozen timeline, cancellation without external effects
+PASS stale targets, unavailable frames, back navigation and 1000 rows
+PASS dismissal persists through pause
+PASS expanded process ancestry
+PASS application CPU denominator, contention, candidates and absent thermal limit
+src/tests/proc.sh
+ok: immutable process snapshots, rates, stale and protected actions, child signals
+ok: shared usage, workspace ordering, verified focus, stale targets and closed windows
+ok: fresh reads, resume rebaseline and restart descriptor cleanup
+ok: fresh reads, resume rebaseline and restart descriptor cleanup
+ok: failed enumeration invalidates the list and resets rates
+ok: descriptor pressure does not truncate snapshots

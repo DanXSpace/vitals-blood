@@ -1,0 +1,23 @@
+7cbd75040ba4db4bb370494b6455162ded8a2aa0cbe708f4dfa03644cfff243e  build/vitals-blood
+ACPI [Battery 62%  Discharging]
+READY
+MAPPED on virtual CPU
+model name	: Intel Core i7 9xx (Nehalem Class Core i7)
+VmHWM:	   13276 kB
+VmRSS:	   13276 kB
+PASS QEMU observed SUSPEND and WAKEUP
+Guest returned from sleep
+0: 5.070 ms, 1073 raw 0 groups 0 ready 0 io
+1: 4.459 ms, 1073 raw 0 groups 1073 ready 1005 io
+2: 4.896 ms, 1073 raw 0 groups 1073 ready 1005 io
+3: 4.801 ms, 1073 raw 0 groups 1073 ready 1005 io
+4: 4.848 ms, 1073 raw 0 groups 1073 ready 1005 io
+5: 4.266 ms, 1073 raw 0 groups 1073 ready 1005 io
+6: 3.864 ms, 1073 raw 0 groups 1073 ready 1005 io
+7: 4.366 ms, 1073 raw 0 groups 1073 ready 1005 io
+VmHWM:	   13620 kB
+VmRSS:	   13620 kB
+write_bytes: 0
+Clean shutdown after task churn
+GUEST PASS
+[   32.344607][    T1] reboot: Power down
