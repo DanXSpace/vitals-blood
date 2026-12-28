@@ -1,0 +1,29 @@
+ts	phase	decision	why	evidence	result
+2026-12-28T09:35:58-05:00	delivery	Bound publication and separate worker history	Pause must not stop sampling	tests/delivery.c	standalone pass
+2026-12-28T09:36:34-05:00	Rules	Use deterministic trigger and recovery timers	Keep busy workloads quiet without corroborating stalls	src/domain_tests.blood	4 tests passed in isolated Blood package
+2026-12-28T09:40:12-05:00	Core	Guard repeated shutdown and separate UI from sampling	A second join could close a reused descriptor	tests/delivery.c	pass
+2026-12-28T09:46:03-05:00	Interaction	Separate inspection and confirmation from live list	No signal on cancellation or an unrelated sort change	tests/app.py	pass at six tile sizes
+2026-12-28T10:03:36-05:00	Review	Guard confirmations and stale selections	Skipped frames and PID reuse could redirect actions	tests/app.py and native frame callback	pass
+2026-12-28T10:03:36-05:00	Review	Invalidate inaccessible snapshots and retry descriptor exhaustion	Stale process actions must fail closed	src/tests/proc-pressure.c	pass
+2026-12-28T10:03:36-05:00	History	Replay skipped observations on resume	Inspection must not reset a dismissed warning	tests/app.py	pass
+2026-12-28T10:03:36-05:00	Rendering	Cache bands separately for each Wayland buffer	A released buffer may be older than the preceding frame	src/host.c and compositor feedback	changed frames measured
+2026-12-28T10:03:36-05:00	Layout	Correct low-contrast partial themes	Pale accents disappeared on a light surface	tests/layout.py	125 percent regression passed
+2026-12-28T10:03:36-05:00	Validation	Restart endurance after palette change	Eight hours must cover a single digest	build/endurance-7ef09e6a.jsonl	in progress
+2026-12-28T10:05:47-05:00	Distribution	Check upgrade transactions on copied dependency records	Test package ownership without modifying the installed system	packaging/lifecycle.sh	both formats passed
+2026-12-28T10:05:47-05:00	Performance	Use real presentation timestamps and distinct widths	An unchanged size can produce callbacks without resizing	docs/results/resize.log	288.33 width changes per second
+2026-12-28T10:05:47-05:00	Performance	Record visibility interruptions separately	A switched-away workspace invalidates a visible interval	docs/results/measure.jsonl and idle.jsonl	one mixed workload completed
+2026-12-28T10:07:17-05:00	CPU	Test fixed geometry with live Hyprland data	Desktop switches interrupted active-tile sampling	docs/results/private.jsonl	0.850 percent exceeds 0.5 percent
+2026-12-28T10:07:17-05:00	CPU	Discard longer spare-buffer retention	An isolated probe still exceeded the CPU limit	build/var.jsonl	discarded
+2026-12-28T10:28:08-05:00	Performance	Keep full default cadence and cull unaffected paint operations	Reduce actual CPU with no sampling tradeoff	docs/results/revision2/final-paired.jsonl	5 of 5 under 0.5%
+2026-12-28T10:28:08-05:00	Review	Keep partial CPU as explicit lower bound and refresh ownership	Preserve measurements and withdraw protected actions	docs/interrogate.md	10 reproduced findings addressed, partial review
+2026-12-28T10:50:46-05:00	Review	Resolve ten distinct findings from two reviewers	One issue can be reproduced independently by both	docs/interrogate.md	All ten have local regression coverage
+2026-12-28T10:50:46-05:00	Distribution	Create public DanXSpace/vitals-blood with only a README and licence	User approved Vitals for Omarchy, implementation waits for gates	167dfd7	No PR or merge
+2026-12-28T10:50:46-05:00	Calibration	Retain pressure cutoffs after measured contention and recovery	Quiet desktop and VM replay distinguish the three overloads	tests/pressure/guest.csv	311 observations replayed
+2026-12-28T10:50:46-05:00	Portability	Use generic compiler output	Native host build raised SIGILL under virtual Nehalem	4b6fdf5	Portable binary opened with 1000 added tasks
+2026-12-28T10:50:46-05:00	Packaging	Pin compiler archive in public source recipe	No matching compiler package verified in local repository metadata	packaging/aur.sh	Both cached builds byte-identical
+2026-12-28T10:54:33-05:00	Performance	Discard UID-only requests and directory reuse	Neither reduced overall collector cost beyond noise	docs/results/revision4/decision.tsv	Two reversions
+2026-12-28T10:54:33-05:00	Rendering	Initialize only spans copied to the display	Full scratch-band clearing served no purpose outside updated spans	10d0b8b and docs/results/revision4/renderer.txt	6.9% mean raster saving on matched frames
+2026-12-28T11:00:27-05:00	Sampling	Realign process deadlines after early Hyprland scans	Retain immediate event response without a second permanent refresh cycle	docs/results/revision4/alignment.txt	Five paired checks reduced wakeups 14 to 10
+2026-12-28T11:12:04-05:00	Release gate	Hold the PR on the repeated CPU miss	The longer private workload exceeded 0.5% in three minutes of five	docs/results/revision5/long.jsonl	Open
+2026-12-28T12:37:19-05:00	Endurance	Accept 92+ real minutes plus 500 children and 100 window cycles if both pass	Owner approved this alternative to eight hours. All performance limits remain unchanged.	docs/validation.md	Accepted
+2026-12-28T12:42:10-05:00	Distribution	Merge the candidate with the sustained CPU miss documented	Owner approved the current implementation for main. Stable publication remains pending.	README.md	Approved

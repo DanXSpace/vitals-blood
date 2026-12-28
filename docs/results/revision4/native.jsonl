@@ -1,0 +1,4 @@
+{"cpu_count": 16, "event": "environment", "has_config": false, "hyprland": "v0.57.2", "kernel": "7.3.10-6-omarchy", "load": [3.23974609375, 2.37646484375, 2.0419921875], "outputs": [[2560, 1440, 300.0, 1]], "runs": 1, "sha256": "ab821b5f986a5b5f84f0d154695c560ffff1760b87506317f2a1a51b3f236847", "size_bytes": 408072}
+{"event": "mapped", "map_ms": 68.637605, "run": 1}
+{"cpu_ns": 52099678, "event": "sample", "high_water_kib": 18036, "per_thread_ns": {"3598437": 25904830, "3598439": 25866832, "3598440": 328016}, "phase": "visible", "rss_kib": 18036, "size": [1261, 1390], "t_ns": 336821701110418, "threads": [3598437, 3598439, 3598440], "write_bytes": 0}
+{"cpu_ns": 63832370, "event": "sample", "high_water_kib": 18076, "per_thread_ns": {"3598437": 28325584, "3598439": 35100273, "3598440": 406513}, "phase": "visible", "rss_kib": 18076, "size": [1261, 1390], "t_ns": 336823701318188, "threads": [3598437, 3598439, 3598440], "write_bytes": 0}

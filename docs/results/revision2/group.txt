@@ -1,0 +1,20 @@
+churn=0 scan=1 owner cpu=88.0%
+churn=0 scan=1 GROUP cpu=88.0%
+churn=0 scan=2 owner cpu=101.2%
+churn=0 scan=2 GROUP cpu=101.2%
+churn=0 scan=3 owner cpu=99.4%
+churn=0 scan=3 GROUP cpu=99.4%
+churn=0 scan=4 owner cpu=99.4%
+churn=0 scan=4 GROUP cpu=99.4%
+churn=1 scan=1 owner cpu=99.2%
+churn=1 scan=1 GROUP cpu=99.2%
+churn=1 scan=2 owner cpu=99.4%
+churn=1 scan=2 GROUP cpu=99.4%
+churn=1 scan=3 owner cpu=99.4%
+churn=1 scan=3 GROUP cpu=99.4%
+churn=1 scan=4 owner cpu=99.4%
+churn=1 scan=4 GROUP cpu=99.4%
+changed=1 for openwindow>>10,1,a,b
+changed=1 for togglegroup>>1,10,11
+changed=1 for moveintogroup>>10
+changed=1 for moveoutofgroup>>10

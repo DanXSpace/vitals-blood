@@ -1,0 +1,6 @@
+glyphs.1.err 30 33 43
+glyphs.2.err 23 27 36
+glyphs.3.err 13 45 42
+glyphs.4.err 18 39 39
+glyphs.5.err 14 41 34
+98 means 840.337081632653 801.2506326530612 medians 880.9495 831.533

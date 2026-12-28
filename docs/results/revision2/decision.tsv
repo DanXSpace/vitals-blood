@@ -1,0 +1,10 @@
+id	hypothesis	change	before	after	delta	tests	verdict	note
+1	Only rendering limits performance	isolate thread CPU	0.850%	0.504% worker only	n/a	60 s baseline	rejected	the sampler and renderer both matter
+2	Re-reading CPU model and stdio add overhead	cache label and read scalars directly	163.8us	127.9us	-21.9%	9 paired batches + topology tests	kept	CPU collector only
+3	Reuse mapped kernel owner for kernel tasks	cache root per scan	3.483ms	3.406ms	-2.2%	20 pairs + UID comparison	rejected	weak evidence and extra ownership assumptions
+4	Window metadata churn triggers scans	coalesce titles and duplicate focus	1000	0	-100%	1000 synthetic events	kept	structural event checks remain
+5	Changing offsets invalidate unrelated pixels	match commands and patch spans	1.483ms	0.916ms	-38.2%	5 paired renderer batches + exact pixels	kept	high DPI extents subsequently fixed
+6	Many labels never displayed	lazy decode absent search or name sort	106.97us	89.93us	-15.9%	9 paired 1000-row trials	kept	negligible total effect
+7	Changes 2,4,5 lower total CPU	alternating 8s private Sway windows	0.829%	0.557%	-32.7%	5 pairs	kept	still above 0.5% and high variation
+8	Skip labels outside reconstructed spans	operation bounds and broad span widening	1.539ms	1.229ms	-20.1%	50 paired warm frames	kept	byte-identical real UI updates
+9	Combined changes reduce whole process CPU	alternating 8s windows, default features	0.551%	0.469%	-14.9%	5 pairs	kept	all 5 candidates below 0.5% on this workload

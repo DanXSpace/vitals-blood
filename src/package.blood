@@ -1,0 +1,13 @@
+Package {
+    name: "vitals"
+    version: "1.0.0"
+    toolchain: "0.0.25"
+    entry: "vitals.main"
+    ffi: .Some { value: Ffi {
+        symbols: ["vt_*", "metric_read", "metric_text"]
+        linux: Link {
+            c_sources: ["host.c", "processes.c", "metrics.c", "sampler.c"]
+            libs: ["SDL3", "cairo", "fontconfig", "json-c", "wayland-client", "pthread", "m"]
+        }
+    } }
+}

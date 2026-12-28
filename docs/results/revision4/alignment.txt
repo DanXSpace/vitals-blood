@@ -1,0 +1,10 @@
+old offset=350 ticks=10 scans=6 updates=15 separate=5 wakeups=14
+new offset=350 ticks=10 scans=6 updates=11 separate=1 wakeups=10
+old offset=450 ticks=10 scans=6 updates=15 separate=5 wakeups=14
+new offset=450 ticks=10 scans=6 updates=11 separate=1 wakeups=10
+old offset=550 ticks=10 scans=6 updates=15 separate=5 wakeups=14
+new offset=550 ticks=10 scans=6 updates=11 separate=1 wakeups=10
+old offset=650 ticks=10 scans=6 updates=15 separate=5 wakeups=14
+new offset=650 ticks=10 scans=6 updates=11 separate=1 wakeups=10
+old offset=750 ticks=10 scans=6 updates=15 separate=5 wakeups=14
+new offset=750 ticks=10 scans=6 updates=11 separate=1 wakeups=10

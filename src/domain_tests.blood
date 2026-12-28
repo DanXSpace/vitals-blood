@@ -1,0 +1,35 @@
+namespace vitals
+test "short spikes and busy CPUs without stalls stay quiet" {
+    let a=Alert {}
+    observe(mut a,1,0,0,60000,1000)
+    observe(mut a,0,0,0,60000,2000)
+    assert a.level==0
+    assert severity(0,99,0,0)==0
+    assert severity(0,99,1400,0)==1
+}
+test "sustained, escalation and dismissal reset after recovery" {
+    let a=Alert {}
+    observe(mut a,1,0,0,1000,1000)
+    observe(mut a,1,0,0,1000,2000)
+    assert a.level==1
+    a.dismissed=true
+    observe(mut a,2,0,0,1000,3000)
+    observe(mut a,2,0,0,1000,4000)
+    assert a.level==2 && a.dismissed
+    observe(mut a,0,0,0,1000,5000)
+    observe(mut a,0,0,0,1000,20000)
+    assert !a.dismissed && a.level==0
+    assert severity(3,4,0,0)==2 && severity(3,9,0,0)==1
+    assert severity(1,0,500,490)==2
+    assert severity(4,std.u64.MAX,0,0)==0
+}
+test "settings recover each invalid choice separately" {
+    let c=parse_config("font_size=16\nrefresh_interval_ms=5\nhistory_minutes=10\nanimations=false")
+    assert c.font==16 && c.period==1000 && c.minutes==10 && !c.motion && c.invalid
+}
+test "combined filters have explicit units" {
+    assert quantity("1gib",true)==1048576
+    assert quantity("64mib",true)==65536
+    assert quantity("10",false)==100
+    assert quantity("no",true)==std.u64.MAX
+}

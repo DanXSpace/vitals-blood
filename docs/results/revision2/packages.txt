@@ -1,0 +1,7 @@
+Verified 105 runtime archives against repository hashes
+Desktop entry opened vitals-blood {'x': 0, 'y': 0, 'width': 1024, 'height': 720}
+Desktop entry opened vitals-blood {'x': 0, 'y': 0, 'width': 1024, 'height': 720}
+PASS vitals-blood fresh install, desktop launch, upgrade, relaunch and removal
+Desktop entry opened vitals-blood {'x': 0, 'y': 0, 'width': 1024, 'height': 720}
+Desktop entry opened vitals-blood {'x': 0, 'y': 0, 'width': 1024, 'height': 720}
+PASS vitals-blood-bin fresh install, desktop launch, upgrade, relaunch and removal

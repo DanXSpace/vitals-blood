@@ -1,0 +1,14 @@
+sample	phase	cpu_us	wall_us	sensor_rows
+0	cold	3293	9179	14
+1	activity	2053	2061	14
+2	thermal	3025	7127	14
+3	activity	1151	1163	14
+4	thermal	2525	8041	14
+5	activity	1076	1147	14
+6	thermal	2554	10369	14
+7	activity	1244	1262	14
+8	thermal	3032	8616	14
+9	activity	813	814	14
+10	thermal	2634	10455	14
+11	activity	1270	1279	14
+12	thermal	2316	5606	14

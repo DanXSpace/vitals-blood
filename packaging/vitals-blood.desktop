@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: MIT
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Vitals for Omarchy
+GenericName=System Monitor
+Comment=Inspect system resources, pressure and workspaces
+Exec=vitals-blood
+TryExec=vitals-blood
+Icon=vitals-blood
+Terminal=false
+StartupWMClass=vitals-blood
+Categories=System;Monitor;
+Keywords=cpu;memory;usage;pressure;processes;resources;hyprland;

@@ -1,0 +1,4 @@
+before change: uid=1000 term_offered=1
+5 scans after change (cached): uid=0 term_offered=0
+TERM result=0 message=Unavailable or protected
+fresh handles: uid=0 term_offered=0

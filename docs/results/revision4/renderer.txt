@@ -1,0 +1,12 @@
+stable.1.err 8 49 63
+stable.2.err 7 52 58
+stable.3.err 7 55 57
+stable.4.err 14 53 67
+stable.5.err 12 64 62
+48 means 907.7052291666666 845.324625 medians 996.825 919.691
+raw.1.err 10 133 102
+raw.2.err 16 59 40
+raw.3.err 12 -10 8
+raw.4.err 17 -109 -10
+raw.5.err 10 162 124
+65 means 1161.399646153846 1118.1918153846154 medians 1269.091 1242.581

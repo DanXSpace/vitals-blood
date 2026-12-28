@@ -1,0 +1,3 @@
+PASS vitals-blood install, launch, upgrade, removal
+PASS vitals-blood-bin install, launch, upgrade, removal
+Both Arch package payloads verified.

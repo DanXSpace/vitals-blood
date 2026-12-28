@@ -1,0 +1,6 @@
+id	hypothesis	before	after	result	evidence
+1	Request UID only on every cached process hit	2.1223 ms	2.1233 ms	rejected, 13/30 wins in warm pairs and 5/10 at default cadence	statx.tsv
+2	Reuse CPU directory for frequency reads	1.626 ms/s	1.619 ms/s	rejected, 11/20 wins with firmware and GPU timing noise	cpu-directory.txt
+3	Initialize only copied scanline spans	907.7 us	845.3 us	kept, 48 matched frames in five runs with eight repeats each, pixel comparisons passed	renderer.txt
+4	Reuse glyph positions	840.3 us	801.3 us	rejected, 39 us short of the required 150 us saving	glyphs.txt
+5	Align process deadlines with activity after desktop events	14 wakeups	10 wakeups	kept, all five trials captured ten activity samples and six process scans	alignment.txt
