@@ -94,9 +94,14 @@ int main(int argc, char **argv) {
     assert(rasterize(frames + 1));
     verify(frames, frames + 1);
 
-    // Sibling-buffer copy must preserve bit-for-bit equality across odd ticks.
+    // Sibling-buffer copy and mapped rendering must preserve bit-for-bit equality.
     for (int i = 0; i < 2; i++)
       window(&host.frames[i], 1261, 1390);
+    size_t map_sz = (size_t)1261 * 1390 * 4;
+    host.frames[0].pixels =
+        mmap(NULL, map_sz, PROT_READ | PROT_WRITE, MAP_SHARED, host.frames[0].fd, 0);
+    assert(host.frames[0].pixels != MAP_FAILED);
+    host.frames[0].map_size = map_sz;
     for (int tick = 0; tick < 6; tick++) {
       Frame *f = &host.frames[tick % 2];
       draw(f, tick);
@@ -106,6 +111,7 @@ int main(int argc, char **argv) {
       assert(rasterize(&frames[2]));
       verify(f, &frames[2]);
     }
+    munmap(host.frames[0].pixels, host.frames[0].map_size);
     for (int i = 0; i < 2; i++) {
       free(host.frames[i].ops);
       free(host.frames[i].data);

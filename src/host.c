@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <fontconfig/fontconfig.h>
 #include <limits.h>
+#include <malloc.h>
 #include <math.h>
 #include <poll.h>
 #include <stdio.h>
@@ -25,6 +26,8 @@ typedef struct {
   int fd;
   int width, height;
   bool owned_by_compositor;
+  uint8_t *pixels;
+  size_t map_size;
   void *ops;
   uint8_t *data;
   size_t length, ops_cap, data_cap;
@@ -48,7 +51,7 @@ typedef struct {
   U x, y, w, h, c, count, next;
   size_t offset, bytes;
 } Op;
-enum { ICON_COUNT = 24, BAND_BYTES = 768 * 1024 };
+enum { ICON_COUNT = 24, BAND_BYTES = 768 * 1024, MAP_BUDGET = 7 * 1024 * 1024 };
 typedef struct {
   char name[96];
   cairo_surface_t *image;
@@ -196,6 +199,8 @@ static const struct wl_registry_listener globals = {global, removed};
 static void discard(Frame *f) {
   if (!f->buffer)
     return;
+  if (f->pixels)
+    munmap(f->pixels, f->map_size);
   wl_buffer_destroy(f->buffer);
   close(f->fd);
   free(f->ops);
@@ -239,6 +244,16 @@ static bool allocate(Frame *f, int width, int height) {
   if (wl_buffer_add_listener(buffer, &releases, f) < 0) {
     discard(f);
     return false;
+  }
+  size_t mapped = 0;
+  for (int i = 0; i < 2; i++)
+    mapped += host.frames[i].map_size;
+  if (mapped + (size_t)size <= MAP_BUDGET) {
+    void *p = mmap(NULL, (size_t)size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (p != MAP_FAILED) {
+      f->pixels = p;
+      f->map_size = (size_t)size;
+    }
   }
   return true;
 }
@@ -311,6 +326,7 @@ U vt_start(void) {
              "%s/.config/fontconfig/fonts.conf", home);
   reload_font();
   reload_palette();
+  malloc_trim(0);
   return 1;
 error:
   fprintf(stderr, "Vitals could not open a Wayland shared-memory window. %s\n",
@@ -562,7 +578,7 @@ static bool visible(const Span *spans, const Op *op, int y, int rows) {
   }
   return false;
 }
-static void paint(int y, int rows, const Span *spans) {
+static void paint(int y, int clip_y, int clip_rows, const Span *spans) {
   cairo_t *cr = host.ctx;
   if (!spans) {
     ink(0, 1);
@@ -570,14 +586,12 @@ static void paint(int y, int rows, const Span *spans) {
   }
   cairo_translate(cr, 0, -y);
   cairo_scale(cr, host.sx, host.sy);
-  cairo_select_font_face(cr, *host.family ? host.family : "monospace",
-                         CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
   U previous = 0;
   for (size_t i = 0; i < host.length; i++) {
     const Op *op = &host.commands[i];
-    if (op->top >= y + rows || op->bottom <= y)
+    if (op->top >= clip_y + clip_rows || op->bottom <= clip_y)
       continue;
-    if (spans && !visible(spans, op, y, rows))
+    if (spans && !visible(spans, op, clip_y, clip_rows))
       continue;
     switch (op->type) {
     case ICON:
@@ -667,10 +681,43 @@ static void changes(Span *spans, Frame *frame, bool populate) {
     }
   }
 }
-static bool copy_rows(int dst_fd, int src_fd, off_t offset, size_t len) {
+static bool copy_rows(Frame *dst, const Frame *src, int start, int count,
+                      int stride) {
+  off_t offset = (off_t)start * stride;
+  size_t len = (size_t)count * stride;
+  if (dst->pixels && src->pixels) {
+    memcpy(dst->pixels + offset, src->pixels + offset, len);
+    return true;
+  }
+  if (dst->pixels) {
+    size_t done = 0;
+    while (done < len) {
+      ssize_t n = pread(src->fd, dst->pixels + offset + done, len - done,
+                        offset + (off_t)done);
+      if (n < 0 && errno == EINTR)
+        continue;
+      if (n <= 0)
+        return false;
+      done += (size_t)n;
+    }
+    return true;
+  }
+  if (src->pixels) {
+    size_t done = 0;
+    while (done < len) {
+      ssize_t n = pwrite(dst->fd, src->pixels + offset + done, len - done,
+                         offset + (off_t)done);
+      if (n < 0 && errno == EINTR)
+        continue;
+      if (n <= 0)
+        return false;
+      done += (size_t)n;
+    }
+    return true;
+  }
   off_t in = offset, out = offset;
   while (len) {
-    ssize_t n = copy_file_range(src_fd, &in, dst_fd, &out, len, 0);
+    ssize_t n = copy_file_range(src->fd, &in, dst->fd, &out, len, 0);
     if (n < 0 && errno == EINTR)
       continue;
     if (n <= 0)
@@ -682,11 +729,11 @@ static bool copy_rows(int dst_fd, int src_fd, off_t offset, size_t len) {
 static bool rasterize(Frame *frame) {
   int stride = frame->width * 4;
   int rows = BAND_BYTES / stride;
-  if (!rows)
+  if (!frame->pixels && !rows)
     return false;
-  if (!host.tile)
+  if (!frame->pixels && !host.tile)
     host.tile = malloc(BAND_BYTES);
-  if (!host.tile)
+  if (!frame->pixels && !host.tile)
     return false;
   bool all = !frame->ops || frame->sx != host.sx || frame->sy != host.sy ||
              memcmp(frame->colours, host.colours, sizeof host.colours);
@@ -723,8 +770,7 @@ static bool rasterize(Frame *frame) {
         int start = y;
         while (y < frame->height && spans[y].x2 && !host.other_spans[y].x2)
           y++;
-        if (copy_rows(frame->fd, sib->fd, (off_t)start * stride,
-                      (size_t)(y - start) * stride)) {
+        if (copy_rows(frame, sib, start, y - start, stride)) {
           for (int k = start; k < y; k++)
             spans[k] = (Span){0, 0};
         }
@@ -738,58 +784,110 @@ static bool rasterize(Frame *frame) {
     }
   }
   frame->length = 0;
-  for (int y = 0; y < frame->height; y += rows) {
-    int n = frame->height - y;
-    if (n > rows)
-      n = rows;
-    int first = y, last = y + n;
+  if (frame->pixels) {
+    int first = 0, last = frame->height;
     if (!all) {
       while (first < last && !spans[first].x2)
         first++;
       while (first < last && !spans[last - 1].x2)
         last--;
-      if (first == last)
-        continue;
-      unsigned fill = host.colours[0] | 0xff000000;
-      for (int k = first; k < last; k++) {
-        uint32_t *line = (uint32_t *)(host.tile + (k - y) * stride);
-        for (int x = spans[k].x1; x < spans[k].x2; x++)
-          line[x] = fill;
-      }
     }
-    cairo_surface_t *image = cairo_image_surface_create_for_data(
-        host.tile, CAIRO_FORMAT_RGB24, frame->width, n, stride);
-    host.ctx = cairo_create(image);
-    paint(y, n, all ? NULL : spans);
-    bool ok = cairo_status(host.ctx) == CAIRO_STATUS_SUCCESS;
-    cairo_destroy(host.ctx);
-    host.ctx = NULL;
-    cairo_surface_destroy(image);
-    if (!ok)
-      goto failed;
-    // Coalesce broad changes into one write. A narrow label only needs the
-    // changed part of each scanline copied from the fully rendered band.
-    for (int k = first; k < last;) {
-      int from = k;
-      int left = all ? 0 : spans[k].x1,
-          right = all ? frame->width : spans[k].x2;
-      k++;
-      if (right <= left)
-        continue;
-      if (right - left == frame->width) {
-        while (k < last && (all || spans[k].x2 - spans[k].x1 == frame->width))
-          k++;
+    if (first < last) {
+      if (!all) {
+        unsigned fill = host.colours[0] | 0xff000000;
+        for (int k = first; k < last; k++) {
+          uint32_t *line = (uint32_t *)(frame->pixels + (size_t)k * stride);
+          for (int x = spans[k].x1; x < spans[k].x2; x++)
+            line[x] = fill;
+        }
       }
-      int off = (from - y) * stride + left * 4;
-      int len = (k - from - 1) * stride + (right - left) * 4;
-      for (int i = 0; i < len;) {
-        ssize_t copied = pwrite(frame->fd, host.tile + off + i, len - i,
-                                stride * y + off + i);
-        if (copied < 0 && errno == EINTR)
+      cairo_surface_t *image = cairo_image_surface_create_for_data(
+          frame->pixels, CAIRO_FORMAT_RGB24, frame->width, frame->height,
+          stride);
+      host.ctx = cairo_create(image);
+      cairo_select_font_face(host.ctx, *host.family ? host.family : "monospace",
+                             CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
+      if (all) {
+        paint(0, 0, frame->height, NULL);
+      } else {
+        for (int k = first; k < last;) {
+          if (!spans[k].x2) {
+            k++;
+            continue;
+          }
+          int x1 = spans[k].x1, x2 = spans[k].x2, start = k++;
+          while (k < last && spans[k].x1 == x1 && spans[k].x2 == x2)
+            k++;
+          cairo_save(host.ctx);
+          cairo_rectangle(host.ctx, x1, start, x2 - x1, k - start);
+          cairo_clip(host.ctx);
+          paint(0, start, k - start, spans);
+          cairo_restore(host.ctx);
+        }
+      }
+      bool ok = cairo_status(host.ctx) == CAIRO_STATUS_SUCCESS;
+      cairo_destroy(host.ctx);
+      host.ctx = NULL;
+      cairo_surface_destroy(image);
+      if (!ok)
+        goto failed;
+    }
+  } else {
+    for (int y = 0; y < frame->height; y += rows) {
+      int n = frame->height - y;
+      if (n > rows)
+        n = rows;
+      int first = y, last = y + n;
+      if (!all) {
+        while (first < last && !spans[first].x2)
+          first++;
+        while (first < last && !spans[last - 1].x2)
+          last--;
+        if (first == last)
           continue;
-        if (copied <= 0)
-          goto failed;
-        i += copied;
+        unsigned fill = host.colours[0] | 0xff000000;
+        for (int k = first; k < last; k++) {
+          uint32_t *line = (uint32_t *)(host.tile + (k - y) * stride);
+          for (int x = spans[k].x1; x < spans[k].x2; x++)
+            line[x] = fill;
+        }
+      }
+      cairo_surface_t *image = cairo_image_surface_create_for_data(
+          host.tile, CAIRO_FORMAT_RGB24, frame->width, n, stride);
+      host.ctx = cairo_create(image);
+      cairo_select_font_face(host.ctx, *host.family ? host.family : "monospace",
+                             CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
+      paint(y, y, n, all ? NULL : spans);
+      bool ok = cairo_status(host.ctx) == CAIRO_STATUS_SUCCESS;
+      cairo_destroy(host.ctx);
+      host.ctx = NULL;
+      cairo_surface_destroy(image);
+      if (!ok)
+        goto failed;
+      // Coalesce broad changes into one write. A narrow label only needs the
+      // changed part of each scanline copied from the fully rendered band.
+      for (int k = first; k < last;) {
+        int from = k;
+        int left = all ? 0 : spans[k].x1,
+            right = all ? frame->width : spans[k].x2;
+        k++;
+        if (right <= left)
+          continue;
+        if (right - left == frame->width) {
+          while (k < last && (all || spans[k].x2 - spans[k].x1 == frame->width))
+            k++;
+        }
+        int off = (from - y) * stride + left * 4;
+        int len = (k - from - 1) * stride + (right - left) * 4;
+        for (int i = 0; i < len;) {
+          ssize_t copied = pwrite(frame->fd, host.tile + off + i, len - i,
+                                  stride * y + off + i);
+          if (copied < 0 && errno == EINTR)
+            continue;
+          if (copied <= 0)
+            goto failed;
+          i += copied;
+        }
       }
     }
   }
