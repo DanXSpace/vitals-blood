@@ -39,10 +39,10 @@ static uint16_t label_slot[CAP];
 static unsigned current_slot;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_t worker;
-static int wake = -1;
-static _Atomic int quitting, visible;
+static int wake = -1, ready = -1;
+static _Atomic int quitting, visible, ready_pending;
 static uint64_t period, span;
-static unsigned long published, shown;
+static unsigned long published, shown, ring_samples, view_samples;
 static int has_processes;
 static uint64_t clock_ms(clockid_t id) {
   struct timespec t;
@@ -119,6 +119,7 @@ static void *collect(void *unused) {
           ring.head = (ring.head + 1) % CAP;
           if (ring.count < CAP)
             ring.count++;
+          ring_samples++;
           while (ring.count &&
                  now - ring.data[(ring.head + CAP - ring.count) % CAP].when >
                      span)
@@ -130,6 +131,10 @@ static void *collect(void *unused) {
         }
         published++;
         pthread_mutex_unlock(&lock);
+        if (ready >= 0 && !atomic_exchange(&ready_pending, 1)) {
+          uint64_t v = 1;
+          (void)write(ready, &v, sizeof v);
+        }
       }
     }
     int fd = active ? proc_event_fd() : -1;
@@ -157,17 +162,34 @@ uint64_t vt_launch(uint64_t ms, uint64_t minutes) {
   span = minutes * 60000;
   visible = 1;
   quitting = 0;
+  ready_pending = 0;
   ring.count = ring.head = view.count = view.head = 0;
-  published = shown = has_processes = 0;
+  published = shown = ring_samples = view_samples = has_processes = 0;
   wake = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
   if (wake < 0)
     return 0;
+  ready = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+  if (ready < 0) {
+    close(wake);
+    wake = -1;
+    return 0;
+  }
   if (pthread_create(&worker, NULL, collect, NULL)) {
+    close(ready);
+    ready = -1;
     close(wake);
     wake = -1;
     return 0;
   }
   return 1;
+}
+int vt_ready_fd(void) { return ready; }
+void vt_ready_ack(void) {
+  if (ready < 0)
+    return;
+  uint64_t v;
+  (void)read(ready, &v, sizeof v);
+  atomic_store(&ready_pending, 0);
 }
 static void notify(void) {
   if (wake < 0)
@@ -186,6 +208,10 @@ void vt_stop(void) {
   notify();
   pthread_join(worker, NULL);
   proc_shutdown();
+  if (ready >= 0) {
+    close(ready);
+    ready = -1;
+  }
   close(wake);
   wake = -1;
 }
@@ -201,12 +227,15 @@ uint64_t vt_acquire(void) {
     proc_acquire();
     has_processes = 0;
   }
+  unsigned long added = ring_samples - view_samples;
+  unsigned copy = added < ring.count ? (unsigned)added : ring.count;
   view.head = ring.head;
   view.count = ring.count;
-  for (unsigned i = 0; i < view.count; i++) {
+  for (unsigned i = 0; i < copy; i++) {
     unsigned k = (view.head + CAP - 1 - i) % CAP;
     view.data[k] = ring.data[k];
   }
+  view_samples = ring_samples;
   shown = published;
   pthread_mutex_unlock(&lock);
   return update;

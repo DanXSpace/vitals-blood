@@ -15,6 +15,9 @@
 #include <unistd.h>
 #include <wayland-client.h>
 
+__attribute__((weak)) int vt_ready_fd(void);
+__attribute__((weak)) void vt_ready_ack(void);
+
 typedef uint64_t U;
 
 typedef struct {
@@ -1000,16 +1003,24 @@ U vt_event(U timeout_ms) {
       return 0;
     if (wl_display_get_error(host.display))
       return 1;
-    struct pollfd fd = {wl_display_get_fd(host.display), POLLIN, 0};
+    struct pollfd fds[2] = {{wl_display_get_fd(host.display), POLLIN, 0},
+                            {vt_ready_fd ? vt_ready_fd() : -1, POLLIN, 0}};
     if (wl_display_flush(host.display) < 0) {
       if (errno != EAGAIN)
         return 1;
-      fd.events |= POLLOUT;
+      fds[0].events |= POLLOUT;
     }
     U next = deadline < host.theme_check ? deadline : host.theme_check;
-    if (poll(&fd, 1, (int)(next - now)) < 0 && errno != EINTR)
+    nfds_t nfds = fds[1].fd >= 0 ? 2 : 1;
+    int res = poll(fds, nfds, (int)(next - now));
+    if (res < 0 && errno != EINTR)
       return 1;
-    if (fd.revents & (POLLERR | POLLHUP | POLLNVAL))
+    if (fds[0].revents & (POLLERR | POLLHUP | POLLNVAL))
       return 1;
+    if (nfds == 2 && (fds[1].revents & POLLIN)) {
+      if (vt_ready_ack)
+        vt_ready_ack();
+      return 0;
+    }
   }
 }
