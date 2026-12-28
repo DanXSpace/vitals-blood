@@ -57,7 +57,7 @@ static struct {
   Icon icons[ICON_COUNT];
   unsigned next_icon;
   uint8_t *tile;
-  Span *spans;
+  Span *spans, *other_spans;
   int spans_cap;
   Op *commands;
   uint8_t *data;
@@ -254,6 +254,7 @@ void vt_finish(void) {
       cairo_surface_destroy(host.icons[i].image);
   free(host.tile);
   free(host.spans);
+  free(host.other_spans);
   free(host.commands);
   free(host.data);
   for (unsigned i = 0; i < 2; i++)
@@ -629,7 +630,7 @@ static void dirty(Span *spans, Frame *frame, const Op *op) {
 }
 // Align by location so one new icon or a longer label does not invalidate
 // every subsequent row. Unmatched operations always dirty their own extent.
-static void changes(Span *spans, Frame *frame) {
+static void changes(Span *spans, Frame *frame, bool populate) {
   size_t i = 0, j = 0;
   Op *old = frame->ops;
   for (size_t k = 0; k < frame->length; k++)
@@ -643,10 +644,11 @@ static void changes(Span *spans, Frame *frame) {
           a->count != b->count || a->next != b->next || a->bytes != b->bytes ||
           (a->bytes &&
            memcmp(frame->data + a->offset, host.data + b->offset, a->bytes))) {
-        bounds(frame, b, host.data);
+        if (b->left < 0)
+          bounds(frame, b, host.data);
         dirty(spans, frame, a);
         dirty(spans, frame, b);
-      } else {
+      } else if (populate && b->left < 0) {
         b->left = a->left;
         b->right = a->right;
         b->top = a->top;
@@ -658,11 +660,24 @@ static void changes(Span *spans, Frame *frame) {
       dirty(spans, frame, a);
       i++;
     } else {
-      bounds(frame, b, host.data);
+      if (b->left < 0)
+        bounds(frame, b, host.data);
       dirty(spans, frame, b);
       j++;
     }
   }
+}
+static bool copy_rows(int dst_fd, int src_fd, off_t offset, size_t len) {
+  off_t in = offset, out = offset;
+  while (len) {
+    ssize_t n = copy_file_range(src_fd, &in, dst_fd, &out, len, 0);
+    if (n < 0 && errno == EINTR)
+      continue;
+    if (n <= 0)
+      return false;
+    len -= (size_t)n;
+  }
+  return true;
 }
 static bool rasterize(Frame *frame) {
   int stride = frame->width * 4;
@@ -676,18 +691,45 @@ static bool rasterize(Frame *frame) {
   bool all = !frame->ops || frame->sx != host.sx || frame->sy != host.sy ||
              memcmp(frame->colours, host.colours, sizeof host.colours);
   if (frame->height > host.spans_cap) {
-    Span *p = reallocarray(host.spans, frame->height, sizeof *p);
-    if (p) {
-      host.spans = p;
+    Span *a = reallocarray(host.spans, frame->height, sizeof *a);
+    Span *b = reallocarray(host.other_spans, frame->height, sizeof *b);
+    if (a)
+      host.spans = a;
+    if (b)
+      host.other_spans = b;
+    if (a && b)
       host.spans_cap = frame->height;
-    }
   }
   Span *spans = frame->height <= host.spans_cap ? host.spans : NULL;
   if (!spans)
     all = true;
   if (!all) {
     memset(spans, 0, (size_t)frame->height * sizeof *spans);
-    changes(spans, frame);
+    changes(spans, frame, true);
+    Frame *sib = frame == &host.frames[0]   ? &host.frames[1]
+                 : frame == &host.frames[1] ? &host.frames[0]
+                                            : NULL;
+    if (sib && sib->ops && sib->fd >= 0 && sib->width == frame->width &&
+        sib->height == frame->height && sib->sx == host.sx &&
+        sib->sy == host.sy &&
+        !memcmp(sib->colours, host.colours, sizeof host.colours)) {
+      memset(host.other_spans, 0, (size_t)frame->height * sizeof *spans);
+      changes(host.other_spans, sib, false);
+      for (int y = 0; y < frame->height;) {
+        if (!spans[y].x2 || host.other_spans[y].x2) {
+          y++;
+          continue;
+        }
+        int start = y;
+        while (y < frame->height && spans[y].x2 && !host.other_spans[y].x2)
+          y++;
+        if (copy_rows(frame->fd, sib->fd, (off_t)start * stride,
+                      (size_t)(y - start) * stride)) {
+          for (int k = start; k < y; k++)
+            spans[k] = (Span){0, 0};
+        }
+      }
+    }
     // Broaden before culling. Every pixel included in a coalesced write
     // must be reconstructed even if only part of that row changed.
     for (int y = 0; y < frame->height; y++) {
@@ -861,8 +903,10 @@ static void paint_plot(U x, U y, U w, U h, U c, const U *values, size_t count,
       cairo_line_to(cr, x + dx * (i - 1), y + h);
       cairo_line_to(cr, x + dx * start, y + h);
       cairo_close_path(cr);
+      cairo_set_antialias(cr, CAIRO_ANTIALIAS_NONE);
       ink(c, .19);
       cairo_fill(cr);
+      cairo_set_antialias(cr, CAIRO_ANTIALIAS_FAST);
     }
     i++;
   }

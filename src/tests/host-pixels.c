@@ -93,6 +93,25 @@ int main(int argc, char **argv) {
     }
     assert(rasterize(frames + 1));
     verify(frames, frames + 1);
+
+    // Sibling-buffer copy must preserve bit-for-bit equality across odd ticks.
+    for (int i = 0; i < 2; i++)
+      window(&host.frames[i], 1261, 1390);
+    for (int tick = 0; tick < 6; tick++) {
+      Frame *f = &host.frames[tick % 2];
+      draw(f, tick);
+      assert(rasterize(f));
+      free(frames[2].ops);
+      frames[2].ops = NULL;
+      assert(rasterize(&frames[2]));
+      verify(f, &frames[2]);
+    }
+    for (int i = 0; i < 2; i++) {
+      free(host.frames[i].ops);
+      free(host.frames[i].data);
+      close(host.frames[i].fd);
+      host.frames[i] = (Frame){0};
+    }
   }
   int count = argc > 1 ? 180 : 48;
   uint64_t ns = 0;
