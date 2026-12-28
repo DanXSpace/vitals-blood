@@ -9,6 +9,10 @@
 void proc_collect(void), proc_publish(void), proc_acquire(void),
     proc_shutdown(void);
 int proc_event_fd(void), proc_changed(void);
+static int proc_refresh_windows(void) {
+  proc_collect();
+  return 1;
+}
 #endif
 #include <errno.h>
 #include <poll.h>
@@ -64,8 +68,10 @@ static void *collect(void *unused) {
     if (now >= next_proc || now >= due ||
         (changed && active && now >= lastproc + 250)) {
       int sample = now + 10 >= due;
-      int scan =
-          now + 10 >= next_proc || (changed && active && now >= lastproc + 250);
+      int regular_scan = now + 10 >= next_proc;
+      int event_scan =
+          !regular_scan && changed && active && now >= lastproc + 250;
+      int scan = 0;
       Sample point = {.when = now};
       if (sample) {
         uint64_t awake = clock_ms(CLOCK_MONOTONIC);
@@ -81,42 +87,50 @@ static void *collect(void *unused) {
         last = now;
         due = now + step;
       }
-      if (scan) {
+      if (regular_scan) {
         proc_collect();
+        scan = 1;
         next_proc = now + (active ? 2000 : 15000);
-        // An early window scan must not start a second idle wakeup stream.
-        // Rejoin the default activity schedule within two seconds.
-        if (active && changed && !sample && period == 1000)
-          next_proc = due + period;
+        lastproc = now;
+        changed = 0;
+      } else if (event_scan) {
+        if (proc_refresh_windows()) {
+          scan = 1;
+          next_proc = now + 2000;
+          if (!sample && period == 1000)
+            next_proc = due + period;
+        }
         lastproc = now;
         changed = 0;
       }
       if (quitting)
         break;
-      pthread_mutex_lock(&lock);
-      if (sample) {
-        metrics_publish();
-        ring.data[ring.head] = point;
-        const Evidence *labels = metrics_evidence();
-        if (memcmp(labels, &evidence[current_slot], sizeof *labels)) {
-          current_slot = (current_slot + 1) % CAP;
-          evidence[current_slot] = *labels;
+      if (sample || scan) {
+        pthread_mutex_lock(&lock);
+        if (sample) {
+          metrics_publish();
+          ring.data[ring.head] = point;
+          const Evidence *labels = metrics_evidence();
+          if (memcmp(labels, &evidence[current_slot], sizeof *labels)) {
+            current_slot = (current_slot + 1) % CAP;
+            evidence[current_slot] = *labels;
+          }
+          label_slot[ring.head] = current_slot;
+          ring.head = (ring.head + 1) % CAP;
+          if (ring.count < CAP)
+            ring.count++;
+          while (ring.count &&
+                 now - ring.data[(ring.head + CAP - ring.count) % CAP].when >
+                     span)
+            ring.count--;
         }
-        label_slot[ring.head] = current_slot;
-        ring.head = (ring.head + 1) % CAP;
-        if (ring.count < CAP)
-          ring.count++;
-        while (ring.count &&
-               now - ring.data[(ring.head + CAP - ring.count) % CAP].when >
-                   span)
-          ring.count--;
+        if (scan) {
+          proc_publish();
+          has_processes = 1;
+        }
+        published++;
+        pthread_mutex_unlock(&lock);
       }
-      if (scan) {
-        proc_publish();
-        has_processes = 1;
-      }
-      published++;
-      pthread_mutex_unlock(&lock);
     }
     int fd = active ? proc_event_fd() : -1;
     struct pollfd fds[] = {{wake, POLLIN, 0}, {fd, POLLIN, 0}};

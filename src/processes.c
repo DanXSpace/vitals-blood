@@ -870,24 +870,36 @@ static bool visible_window(json_object *obj) {
          json_object_is_type(hidden, json_type_boolean) &&
          !json_object_get_boolean(hidden);
 }
-static void map_windows(Snapshot *s) {
+static bool same_windows(const Window *a, unsigned an, const Window *b,
+                         unsigned bn) {
+  if (an != bn)
+    return false;
+  for (unsigned i = 0; i < an; i++) {
+    if (a[i].owner != b[i].owner || a[i].address != b[i].address ||
+        a[i].workspace != b[i].workspace || strcmp(a[i].name, b[i].name) ||
+        strcmp(a[i].title, b[i].title))
+      return false;
+  }
+  return true;
+}
+static bool fetch_windows(Snapshot *s, bool mark_apps, bool *new_app) {
   size_t limit = 1024 * 1024;
   char *reply = malloc(limit);
   if (!reply)
-    return;
+    return false;
   json_object *list =
       query("j/clients", reply, limit) ? json_tokener_parse(reply) : NULL;
   free(reply);
   if (!json_object_is_type(list, json_type_array)) {
     if (list)
       json_object_put(list);
-    return;
+    return false;
   }
   size_t count = json_object_array_length(list);
-  s->windows = calloc(count, sizeof(Window));
-  if (!s->windows) {
+  s->windows = count ? calloc(count, sizeof(Window)) : NULL;
+  if (count && !s->windows) {
     json_object_put(list);
-    return;
+    return false;
   }
   for (size_t j = 0; j < count; j++) {
     json_object *obj = json_object_array_get_idx(list, j);
@@ -895,14 +907,17 @@ static void map_windows(Snapshot *s) {
     w->owner = json_object_get_int(json_object_object_get(obj, "pid"));
     if (w->owner <= 1)
       continue;
-    Row *p = lookup(s->rows, s->count, w->owner);
-    if (p)
-      p->sample.app = true;
+    Row *p = lookup(s->rows, s->raw_count ? s->raw_count : s->count, w->owner);
+    if (mark_apps) {
+      if (p)
+        p->sample.app = true;
+    } else if (new_app && (!p || !p->sample.app)) {
+      *new_app = true;
+    }
     json_object *space = json_object_object_get(obj, "workspace");
     w->workspace = json_object_get_int(json_object_object_get(space, "id"));
     w->address = address(obj);
-    if (!w->address || w->workspace <= 0 ||
-        !visible_window(obj))
+    if (!w->address || w->workspace <= 0 || !visible_window(obj))
       continue;
     copy(w->name, sizeof w->name,
          json_object_get_string(json_object_object_get(obj, "class")));
@@ -912,6 +927,11 @@ static void map_windows(Snapshot *s) {
   }
   json_object_put(list);
   qsort(s->windows, s->window_count, sizeof(Window), window_order);
+  return true;
+}
+static void map_windows(Snapshot *s) {
+  if (!fetch_windows(s, true, NULL))
+    return;
   for (unsigned j = 0; j < s->window_count; j++) {
     Row *p = lookup(s->rows, s->count, s->windows[j].owner);
     if (!p)
@@ -920,6 +940,23 @@ static void map_windows(Snapshot *s) {
       p->first = j;
     p->windows++;
   }
+}
+int proc_refresh_windows(void) {
+  if (!published) {
+    proc_collect();
+    return 1;
+  }
+  Snapshot probe = {.rows = published->rows, .raw_count = published->raw_count};
+  bool new_app = false;
+  bool ok = fetch_windows(&probe, false, &new_app);
+  bool unchanged = ok && !new_app &&
+                   same_windows(probe.windows, probe.window_count,
+                                published->windows, published->window_count);
+  free(probe.windows);
+  if (unchanged)
+    return 0;
+  proc_collect();
+  return 1;
 }
 static bool same_identity(int dir, const Row *original) {
   Row fresh = {0};
