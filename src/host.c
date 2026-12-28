@@ -28,6 +28,7 @@ typedef struct {
   bool owned_by_compositor;
   uint8_t *pixels;
   size_t map_size;
+  int map_rows;
   void *ops;
   uint8_t *data;
   size_t length, ops_cap, data_cap;
@@ -51,7 +52,7 @@ typedef struct {
   U x, y, w, h, c, count, next;
   size_t offset, bytes;
 } Op;
-enum { ICON_COUNT = 24, BAND_BYTES = 768 * 1024, MAP_BUDGET = 7 * 1024 * 1024 };
+enum { ICON_COUNT = 24, BAND_BYTES = 768 * 1024, MAP_BUDGET = 6 * 1024 * 1024 };
 typedef struct {
   char name[96];
   cairo_surface_t *image;
@@ -245,14 +246,17 @@ static bool allocate(Frame *f, int width, int height) {
     discard(f);
     return false;
   }
-  size_t mapped = 0;
-  for (int i = 0; i < 2; i++)
-    mapped += host.frames[i].map_size;
-  if (mapped + (size_t)size <= MAP_BUDGET) {
-    void *p = mmap(NULL, (size_t)size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+  size_t per_buf = MAP_BUDGET / 2;
+  int mrows = (int)(per_buf / ((size_t)width * 4));
+  if (mrows > height)
+    mrows = height;
+  if (mrows > 0) {
+    size_t mbytes = (size_t)mrows * (size_t)width * 4;
+    void *p = mmap(NULL, mbytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     if (p != MAP_FAILED) {
       f->pixels = p;
-      f->map_size = (size_t)size;
+      f->map_size = mbytes;
+      f->map_rows = mrows;
     }
   }
   return true;
@@ -683,57 +687,68 @@ static void changes(Span *spans, Frame *frame, bool populate) {
 }
 static bool copy_rows(Frame *dst, const Frame *src, int start, int count,
                       int stride) {
-  off_t offset = (off_t)start * stride;
-  size_t len = (size_t)count * stride;
-  if (dst->pixels && src->pixels) {
-    memcpy(dst->pixels + offset, src->pixels + offset, len);
-    return true;
-  }
-  if (dst->pixels) {
-    size_t done = 0;
-    while (done < len) {
-      ssize_t n = pread(src->fd, dst->pixels + offset + done, len - done,
-                        offset + (off_t)done);
-      if (n < 0 && errno == EINTR)
-        continue;
-      if (n <= 0)
-        return false;
-      done += (size_t)n;
+  while (count > 0) {
+    int end = start + count;
+    bool dm = dst->pixels && start < dst->map_rows;
+    bool sm = src->pixels && start < src->map_rows;
+    if (dm && end > dst->map_rows)
+      end = dst->map_rows;
+    if (sm && end > src->map_rows)
+      end = src->map_rows;
+    int chunk = end - start;
+    off_t offset = (off_t)start * stride;
+    size_t len = (size_t)chunk * stride;
+    if (dm && sm) {
+      memcpy(dst->pixels + offset, src->pixels + offset, len);
+    } else if (dm) {
+      size_t done = 0;
+      while (done < len) {
+        ssize_t n = pread(src->fd, dst->pixels + offset + done, len - done,
+                          offset + (off_t)done);
+        if (n < 0 && errno == EINTR)
+          continue;
+        if (n <= 0)
+          return false;
+        done += (size_t)n;
+      }
+    } else if (sm) {
+      size_t done = 0;
+      while (done < len) {
+        ssize_t n = pwrite(dst->fd, src->pixels + offset + done, len - done,
+                           offset + (off_t)done);
+        if (n < 0 && errno == EINTR)
+          continue;
+        if (n <= 0)
+          return false;
+        done += (size_t)n;
+      }
+    } else {
+      off_t in = offset, out = offset;
+      while (len) {
+        ssize_t n = copy_file_range(src->fd, &in, dst->fd, &out, len, 0);
+        if (n < 0 && errno == EINTR)
+          continue;
+        if (n <= 0)
+          return false;
+        len -= (size_t)n;
+      }
     }
-    return true;
-  }
-  if (src->pixels) {
-    size_t done = 0;
-    while (done < len) {
-      ssize_t n = pwrite(dst->fd, src->pixels + offset + done, len - done,
-                         offset + (off_t)done);
-      if (n < 0 && errno == EINTR)
-        continue;
-      if (n <= 0)
-        return false;
-      done += (size_t)n;
-    }
-    return true;
-  }
-  off_t in = offset, out = offset;
-  while (len) {
-    ssize_t n = copy_file_range(src->fd, &in, dst->fd, &out, len, 0);
-    if (n < 0 && errno == EINTR)
-      continue;
-    if (n <= 0)
-      return false;
-    len -= (size_t)n;
+    start += chunk;
+    count -= chunk;
   }
   return true;
 }
 static bool rasterize(Frame *frame) {
   int stride = frame->width * 4;
+  int mapped_h = frame->pixels ? frame->map_rows : 0;
+  if (mapped_h > frame->height)
+    mapped_h = frame->height;
   int rows = BAND_BYTES / stride;
-  if (!frame->pixels && !rows)
+  if (mapped_h < frame->height && !rows)
     return false;
-  if (!frame->pixels && !host.tile)
+  if (mapped_h < frame->height && !host.tile)
     host.tile = malloc(BAND_BYTES);
-  if (!frame->pixels && !host.tile)
+  if (mapped_h < frame->height && !host.tile)
     return false;
   bool all = !frame->ops || frame->sx != host.sx || frame->sy != host.sy ||
              memcmp(frame->colours, host.colours, sizeof host.colours);
@@ -784,8 +799,8 @@ static bool rasterize(Frame *frame) {
     }
   }
   frame->length = 0;
-  if (frame->pixels) {
-    int first = 0, last = frame->height;
+  if (mapped_h > 0) {
+    int first = 0, last = mapped_h;
     if (!all) {
       while (first < last && !spans[first].x2)
         first++;
@@ -802,13 +817,12 @@ static bool rasterize(Frame *frame) {
         }
       }
       cairo_surface_t *image = cairo_image_surface_create_for_data(
-          frame->pixels, CAIRO_FORMAT_RGB24, frame->width, frame->height,
-          stride);
+          frame->pixels, CAIRO_FORMAT_RGB24, frame->width, mapped_h, stride);
       host.ctx = cairo_create(image);
       cairo_select_font_face(host.ctx, *host.family ? host.family : "monospace",
                              CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
       if (all) {
-        paint(0, 0, frame->height, NULL);
+        paint(0, 0, mapped_h, NULL);
       } else {
         for (int k = first; k < last;) {
           if (!spans[k].x2) {
@@ -832,8 +846,9 @@ static bool rasterize(Frame *frame) {
       if (!ok)
         goto failed;
     }
-  } else {
-    for (int y = 0; y < frame->height; y += rows) {
+  }
+  if (mapped_h < frame->height) {
+    for (int y = mapped_h; y < frame->height; y += rows) {
       int n = frame->height - y;
       if (n > rows)
         n = rows;

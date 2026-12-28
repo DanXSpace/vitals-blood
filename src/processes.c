@@ -842,6 +842,58 @@ int proc_changed(void) {
   return changed;
 }
 
+static bool query_grow(const char *request, char **reply, size_t *cap,
+                       size_t limit) {
+  int fd = connect_hypr("");
+  if (fd < 0)
+    return false;
+  if (!*reply || *cap < 65536) {
+    size_t initial = limit < 65536 ? limit : 65536;
+    char *buf = malloc(initial);
+    if (!buf) {
+      close(fd);
+      return false;
+    }
+    free(*reply);
+    *reply = buf;
+    *cap = initial;
+  }
+  size_t len = strlen(request);
+  bool complete = false;
+  if (send(fd, request, len, MSG_NOSIGNAL) == (ssize_t)len) {
+    U end = ns() + 80000000;
+    size_t used = 0;
+    while (used < limit - 1) {
+      if (used + 1 >= *cap) {
+        size_t next = *cap * 2;
+        if (next > limit)
+          next = limit;
+        char *buf = realloc(*reply, next);
+        if (!buf)
+          break;
+        *reply = buf;
+        *cap = next;
+      }
+      U t = ns();
+      if (t >= end)
+        break;
+      struct pollfd ready = {.fd = fd, .events = POLLIN};
+      if (poll(&ready, 1, (end - t) / 1000000 + 1) <= 0)
+        break;
+      ssize_t n = recv(fd, *reply + used, *cap - 1 - used, 0);
+      if (n < 0)
+        break;
+      if (!n) {
+        complete = used > 0;
+        break;
+      }
+      used += n;
+    }
+    (*reply)[used] = 0;
+  }
+  close(fd);
+  return complete;
+}
 static bool query(const char *request, char *reply, size_t size) {
   int fd = connect_hypr("");
   if (fd < 0)
@@ -910,26 +962,15 @@ static bool same_windows(const Window *a, unsigned an, const Window *b,
 static bool fetch_windows(Snapshot *s, bool mark_apps, bool *new_app,
                           bool reuse_reply) {
   size_t limit = 1024 * 1024;
-  char *reply = NULL;
-  if (reuse_reply) {
-    if (worker_reply_cap < limit) {
-      char *buf = malloc(limit);
-      if (!buf)
-        return false;
-      free(worker_reply);
-      worker_reply = buf;
-      worker_reply_cap = limit;
-    }
-    reply = worker_reply;
-  } else {
-    reply = malloc(limit);
-    if (!reply)
-      return false;
-  }
-  json_object *list =
-      query("j/clients", reply, limit) ? json_tokener_parse(reply) : NULL;
+  char *local_reply = NULL;
+  size_t local_cap = 0;
+  char **reply_ptr = reuse_reply ? &worker_reply : &local_reply;
+  size_t *cap_ptr = reuse_reply ? &worker_reply_cap : &local_cap;
+  json_object *list = query_grow("j/clients", reply_ptr, cap_ptr, limit)
+                          ? json_tokener_parse(*reply_ptr)
+                          : NULL;
   if (!reuse_reply)
-    free(reply);
+    free(local_reply);
   if (!json_object_is_type(list, json_type_array)) {
     if (list)
       json_object_put(list);
