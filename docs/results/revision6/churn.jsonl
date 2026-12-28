@@ -1,0 +1,13 @@
+{"sha256": "83e29c0f8d8237a1e3c59c7d300a4e01c644bedd8a9e624b66e8b4b731409a55", "mode": "accelerated"}
+{"baseline": {"matches": 0, "fds": 755, "rss_kib": 22924, "peak_kib": 22924, "write_bytes": 0}}
+{"batch": 1, "loaded": {"matches": 100, "fds": 856, "rss_kib": 23024, "peak_kib": 23024, "write_bytes": 0, "opened": 50}, "cleared": {"matches": 0, "fds": 757, "rss_kib": 23052, "peak_kib": 23052, "write_bytes": 0}}
+{"batch": 2, "loaded": {"matches": 98, "fds": 860, "rss_kib": 23148, "peak_kib": 23148, "write_bytes": 0, "opened": 50}, "cleared": {"matches": 0, "fds": 762, "rss_kib": 23276, "peak_kib": 23276, "write_bytes": 0}}
+{"batch": 3, "loaded": {"matches": 100, "fds": 871, "rss_kib": 23296, "peak_kib": 23296, "write_bytes": 0, "opened": 50}, "cleared": {"matches": 0, "fds": 765, "rss_kib": 23332, "peak_kib": 23332, "write_bytes": 0}}
+{"batch": 4, "loaded": {"matches": 84, "fds": 849, "rss_kib": 23344, "peak_kib": 23344, "write_bytes": 0, "opened": 50}, "cleared": {"matches": 0, "fds": 762, "rss_kib": 23356, "peak_kib": 23356, "write_bytes": 0}}
+{"batch": 5, "loaded": {"matches": 24, "fds": 786, "rss_kib": 23356, "peak_kib": 23356, "write_bytes": 0, "opened": 50}, "cleared": {"matches": 0, "fds": 760, "rss_kib": 23360, "peak_kib": 23360, "write_bytes": 0}}
+{"batch": 6, "loaded": {"matches": 66, "fds": 826, "rss_kib": 23360, "peak_kib": 23360, "write_bytes": 0, "opened": 50}, "cleared": {"matches": 0, "fds": 760, "rss_kib": 23364, "peak_kib": 23364, "write_bytes": 0}}
+{"batch": 7, "loaded": {"matches": 100, "fds": 858, "rss_kib": 23364, "peak_kib": 23364, "write_bytes": 0, "opened": 50}, "cleared": {"matches": 0, "fds": 761, "rss_kib": 23376, "peak_kib": 23376, "write_bytes": 0}}
+{"batch": 8, "loaded": {"matches": 58, "fds": 819, "rss_kib": 23376, "peak_kib": 23376, "write_bytes": 0, "opened": 50}, "cleared": {"matches": 0, "fds": 763, "rss_kib": 23376, "peak_kib": 23376, "write_bytes": 0}}
+{"batch": 9, "loaded": {"matches": 100, "fds": 876, "rss_kib": 23380, "peak_kib": 23380, "write_bytes": 0, "opened": 50}, "cleared": {"matches": 0, "fds": 763, "rss_kib": 23384, "peak_kib": 23384, "write_bytes": 0}}
+{"batch": 10, "loaded": {"matches": 100, "fds": 859, "rss_kib": 23384, "peak_kib": 23384, "write_bytes": 0, "opened": 50}, "cleared": {"matches": 0, "fds": 759, "rss_kib": 23384, "peak_kib": 23384, "write_bytes": 0}}
+{"completed": true, "children": 500, "cycles": 100, "seconds": 69.5, "exit_code": 0}

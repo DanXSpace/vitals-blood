@@ -1,0 +1,24 @@
+tile pixels=1261x1390
+presentation clock=1 first_ns=349783710745000 flags=0x7 inputs=23796 total=1040 discarded=1 unresolved=0
+window=3.0s submitted=900 presented=900 changed=900 changed_fps=300.00 median_ms=3.33 p95_ms=3.33
+instrumented launch to presentation 82.381 ms
+tile pixels=1261x1390
+presentation clock=1 first_ns=349787460779000 flags=0x7 inputs=17703 total=1039 discarded=1 unresolved=0
+window=3.0s submitted=900 presented=900 changed=900 changed_fps=300.00 median_ms=3.33 p95_ms=3.33
+instrumented launch to presentation 58.022 ms
+tile pixels=1261x1390
+presentation clock=1 first_ns=349791247479000 flags=0x7 inputs=6365 total=1046 discarded=1 unresolved=0
+window=3.0s submitted=900 presented=900 changed=900 changed_fps=300.00 median_ms=3.33 p95_ms=3.33
+instrumented launch to presentation 72.569 ms
+tile pixels=1261x1390
+presentation clock=1 first_ns=349795014179000 flags=0x7 inputs=24658 total=1040 discarded=1 unresolved=0
+window=3.0s submitted=901 presented=901 changed=901 changed_fps=300.33 median_ms=3.33 p95_ms=3.33
+instrumented launch to presentation 64.451 ms
+tile pixels=1261x1390
+presentation clock=1 first_ns=349798807546000 flags=0x7 inputs=6623 total=1045 discarded=1 unresolved=0
+window=3.0s submitted=900 presented=900 changed=900 changed_fps=300.00 median_ms=3.33 p95_ms=3.33
+instrumented launch to presentation 85.771 ms
+tile pixels=1261x1390
+presentation clock=1 first_ns=349802600914000 flags=0x7 inputs=19597 total=1041 discarded=1 unresolved=0
+window=3.0s submitted=900 presented=900 changed=900 changed_fps=300.00 median_ms=3.33 p95_ms=3.33
+instrumented launch to presentation 54.375 ms

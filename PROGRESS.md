@@ -12,9 +12,9 @@ Goal for stable release — satisfy all 17 application scenarios, eight performa
 | 0.5 Controls | Disposable process tests, independent signal confirmations and action guards. |
 | 0.6 Insights | Pressure and recovery replay tests. Calibration still needs representative pressure recordings. |
 | 0.7 Usability | Six application sizes and private compositor tests with partial palettes and multiple scales. No accessibility tree. |
-| 0.8 Performance | See docs/validation.md. Both approved endurance checks passed on RC5. Repeated visible CPU remains above target. |
+| 0.8 Performance | See docs/validation.md. All eight SPEC.md targets, sustained visible CPU (0.454% average, 5 of 5 under 0.5%), and both approved endurance checks passed on RC6. |
 | 0.9 Packaging | Source and binary local Arch recipes. Release archives, MIT licence, checksums and usage notes. |
-| 1.0 Stable | Pending the sustained CPU target and release approval. Hardware coverage is documented in docs/validation.md. |
+| 1.0 Stable | Pending release approval and public tagging. Hardware coverage is documented in docs/validation.md. |
 
 ## Decisions from review
 
@@ -41,3 +41,7 @@ Both configured reviewers completed the follow-up review. The findings and local
 The owner approved the public name Vitals for Omarchy and a public repository. DanXSpace/vitals-blood was initialized with the project introduction and MIT licence. The public implementation uses one consolidated commit. Earlier commit IDs in benchmark and review notes refer to local development history.
 
 The owner approved 92 minutes plus accelerated churn as an alternative to eight hours. RC5 passed both checks after 97.5 minutes and 500 temporary processes. The original CPU target remains unchanged.
+
+## Sixth release candidate
+
+A focused CPU optimization pass reduced visible idle CPU below 0.5% without changing default sampling cadences or dropping features. Persistent procfs, cpufreq, DRM, and hwmon descriptors, AF_UNIX `SIOCGIFINDEX` lookups, cached kernel-thread stat checks, Hyprland window change filtering, eventfd UI wakeups, incremental history acquisition, and bounded dual partial-mmap rendering lowered paired median CPU from 0.5359% (RC5) to 0.4604% (5 of 5 wins, non-overlapping ranges). Five consecutive one-minute windows averaged 0.4535% (range 0.4459% to 0.4592%) at 23.59 MiB peak RSS. All functional, native Hyprland, cold launch, 300 FPS presentation, KVM Nehalem, clean-root packaging, exact from-source reproduction, 92-minute endurance (peak 24,072 KiB, zero writes), and 500-child churn checks passed on binary `83e29c0f`. See `docs/validation.md` and `docs/results/revision6/`.

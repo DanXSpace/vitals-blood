@@ -1,0 +1,10 @@
+{"sha256": "e36f82ede4e95c7fab122ad914390c5eefc896baf3262913eef73dd59d4744d4", "seconds": 8, "pid": 3979357}
+{"elapsed": 0.0, "rss_kib": 22816, "write_bytes": 0, "fds": 751}
+{"elapsed": 8.0, "rss_kib": 20984, "write_bytes": 0, "fds": 750}
+{"completed": true, "cycles": 1, "peak_rss_kib": 22816, "write_bytes": 0, "rss_change_after_warmup_kib": 0, "fd_range": [750, 751]}
+openat.*O_(WRONLY|RDWR|CREAT|TRUNC) 0
+socket\(AF_INET 0
+connect.*AF_INET 0
+(writev?|pwrite64)\(\d+</(?!memfd:|dev/null) 0
+(creat|rename|unlink|truncate)\( 0
+exec count 1
