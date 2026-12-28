@@ -65,10 +65,20 @@ static int events = -1;
 typedef struct {
   pid_t pid;
   int stat, io;
-  bool seen;
+  bool seen, kthread;
 } Handles;
 static Handles handles[2048];
 static unsigned slots;
+typedef struct {
+  uid_t uid;
+  char name[32];
+} User;
+static User user_cache[64];
+static unsigned user_filled;
+static ino_t passwd_ino;
+static struct timespec passwd_mtime;
+static bool passwd_valid;
+static U pagesize_cache, clk_tck_cache;
 static void retire(Handles *h) {
   if (!h->pid)
     return;
@@ -124,6 +134,8 @@ void proc_shutdown(void) {
   before = NULL;
   before_count = 0;
   last_time = last_awake = 0;
+  user_filled = 0;
+  passwd_valid = false;
   if (events >= 0)
     close(events);
   events = -1;
@@ -158,12 +170,13 @@ static int directory(pid_t pid) {
   snprintf(path, sizeof path, "/proc/%d", pid);
   return open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
 }
-static bool read_stat(int fd, Row *p, int dir, const char *path) {
+static bool read_stat(int fd, Row *p, int dir, const char *path, bool kthread,
+                      bool *is_kthread) {
   struct stat st;
   char buf[2048];
-  // Revalidate procfs ownership on cache hits. fstat alone can retain the
-  // old owner after a process changes its dumpability.
-  if (path ? fstatat(dir, path, &st, 0) : fstat(fd, &st))
+  if (kthread) {
+    st.st_uid = 0;
+  } else if (path ? fstatat(dir, path, &st, 0) : fstat(fd, &st))
     return false;
   ssize_t n = pread(fd, buf, sizeof buf - 1, 0);
   if (n <= 0)
@@ -177,6 +190,9 @@ static bool read_stat(int fd, Row *p, int dir, const char *path) {
   p->sample.pid = atoi(buf);
   p->state = end[2];
   copy(p->name, sizeof p->name, name + 1);
+  if (!pagesize_cache)
+    pagesize_cache = (U)sysconf(_SC_PAGESIZE);
+  U flags = 0;
   char *cursor = end + 4;
   for (int key = 4; key <= 24; key++) {
     if (*cursor == '-')
@@ -192,6 +208,9 @@ static bool read_stat(int fd, Row *p, int dir, const char *path) {
     case 4:
       p->parent = v;
       break;
+    case 9:
+      flags = v;
+      break;
     case 14:
       p->sample.ticks = v;
       break;
@@ -202,17 +221,22 @@ static bool read_stat(int fd, Row *p, int dir, const char *path) {
       p->sample.start = v;
       break;
     case 24:
-      p->rss = v * (U)sysconf(_SC_PAGESIZE) / 1024;
+      p->rss = v * pagesize_cache / 1024;
       break;
     }
   }
+  bool kt = p->uid == 0 && (flags & 0x00200000ULL) != 0;
+  if (kthread && !kt)
+    return false;
+  if (is_kthread)
+    *is_kthread = kt;
   return p->sample.pid > 0;
 }
 static bool identity(int dir, Row *p) {
   int fd = openat(dir, "stat", O_RDONLY | O_CLOEXEC);
   if (fd < 0)
     return false;
-  bool ok = read_stat(fd, p, -1, NULL);
+  bool ok = read_stat(fd, p, -1, NULL, false, NULL);
   close(fd);
   return ok;
 }
@@ -311,20 +335,27 @@ static U rate(U current, U old, U scale, U elapsed) {
     return NA;
   return (U)((current - old) * (long double)scale * 1e9L / elapsed + 0.5L);
 }
-static void measure(Row *p, U elapsed) {
+static void measure(Row *p, U elapsed, unsigned *cursor) {
   p->members = 1;
   p->cpu = NA;
   p->io = NA;
   p->pss = NA;
-  Counter *old = before_count ? bsearch(&p->sample.pid, before, before_count,
-                                        sizeof *before, by_pid)
-                              : NULL;
+  Counter *old = NULL;
+  if (before_count) {
+    while (*cursor < before_count && before[*cursor].pid < p->sample.pid)
+      (*cursor)++;
+    if (*cursor < before_count && before[*cursor].pid == p->sample.pid)
+      old = before + (*cursor)++;
+    else if (*cursor == before_count || before[*cursor].pid > p->sample.pid)
+      old = bsearch(&p->sample.pid, before, before_count, sizeof *before, by_pid);
+  }
   if (old && old->start == p->sample.start) {
     p->sample.app = old->app;
     p->cpu = rate(p->sample.ticks, old->ticks, 1000, elapsed);
     if (p->cpu && p->cpu != NA) {
-      U ticks = sysconf(_SC_CLK_TCK);
-      p->cpu = (p->cpu + ticks / 2) / ticks;
+      if (!clk_tck_cache)
+        clk_tck_cache = (U)sysconf(_SC_CLK_TCK);
+      p->cpu = (p->cpu + clk_tck_cache / 2) / clk_tck_cache;
     }
     p->io = rate(p->sample.bytes, old->bytes, 1, elapsed);
     if (p->io != NA)
@@ -332,24 +363,32 @@ static void measure(Row *p, U elapsed) {
   }
 }
 static void users(Row *rows, unsigned n) {
-  typedef struct {
-    uid_t uid;
-    char name[32];
-  } User;
-  User cache[64];
-  unsigned filled = 0;
-  FILE *fp = fopen("/etc/passwd", "re");
+  struct stat st;
+  bool have_passwd = stat("/etc/passwd", &st) == 0;
+  if (!passwd_valid || !have_passwd || st.st_ino != passwd_ino ||
+      st.st_mtim.tv_sec != passwd_mtime.tv_sec ||
+      st.st_mtim.tv_nsec != passwd_mtime.tv_nsec) {
+    user_filled = 0;
+    passwd_valid = have_passwd;
+    if (have_passwd) {
+      passwd_ino = st.st_ino;
+      passwd_mtime = st.st_mtim;
+    }
+  }
+  FILE *fp = NULL;
   for (unsigned i = 0; i < n; i++) {
     Row *p = rows + i;
     unsigned j = 0;
-    for (; j < filled; j++)
-      if (cache[j].uid == p->uid)
+    for (; j < user_filled; j++)
+      if (user_cache[j].uid == p->uid)
         break;
-    if (j < filled) {
-      memcpy(p->user, cache[j].name, sizeof p->user);
+    if (j < user_filled) {
+      memcpy(p->user, user_cache[j].name, sizeof p->user);
       continue;
     }
     snprintf(p->user, sizeof p->user, "%u", p->uid);
+    if (have_passwd && !fp)
+      fp = fopen("/etc/passwd", "re");
     if (fp) {
       rewind(fp);
       char line[512];
@@ -367,9 +406,9 @@ static void users(Row *rows, unsigned n) {
         }
       }
     }
-    if (filled < 64) {
-      cache[filled].uid = p->uid;
-      memcpy(cache[filled++].name, p->user, sizeof p->user);
+    if (user_filled < 64) {
+      user_cache[user_filled].uid = p->uid;
+      memcpy(user_cache[user_filled++].name, p->user, sizeof p->user);
     }
   }
   if (fp)
@@ -401,6 +440,7 @@ static bool gather(Snapshot *s, U elapsed, unsigned *cap, bool cache) {
   }
   uid_t uid = getuid();
   bool sorted = true;
+  unsigned cursor = 0;
   struct dirent *e;
   for (;;) {
     errno = 0;
@@ -433,7 +473,8 @@ static bool gather(Snapshot *s, U elapsed, unsigned *cap, bool cache) {
         h = slot;
     }
     Row p = {0};
-    if (!h->pid || !read_stat(h->stat, &p, dirfd(dir), path)) {
+    bool kt = false;
+    if (!h->pid || !read_stat(h->stat, &p, dirfd(dir), path, h->kthread, &kt)) {
       retire(h);
       int fd = openat(dirfd(dir), path, O_RDONLY | O_CLOEXEC);
       if (fd < 0) {
@@ -441,12 +482,13 @@ static bool gather(Snapshot *s, U elapsed, unsigned *cap, bool cache) {
           goto failed;
         continue;
       }
-      *h = (Handles){pid, fd, -1, false};
-      if (!read_stat(fd, &p, -1, NULL)) {
+      *h = (Handles){pid, fd, -1, false, false};
+      if (!read_stat(fd, &p, -1, NULL, false, &kt)) {
         retire(h);
         continue;
       }
     }
+    h->kthread = kt;
     h->seen = true;
     memcpy(path + len, "/io", 4);
     if (p.uid != uid && h->io >= 0) {
@@ -466,7 +508,7 @@ static bool gather(Snapshot *s, U elapsed, unsigned *cap, bool cache) {
       p.sample.bytes = NA;
     if (s->count && s->rows[s->count - 1].sample.pid > pid)
       sorted = false;
-    measure(&p, elapsed);
+    measure(&p, elapsed, &cursor);
     s->rows[s->count++] = p;
     if (h == &temp)
       retire(h);
