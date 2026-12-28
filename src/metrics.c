@@ -552,7 +552,7 @@ static void traffic(U now, int network) {
                                         : ROOT "/proc/diskstats",
                                 raw, sizeof raw);
   if (network && net_sock < 0)
-    net_sock = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    net_sock = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
   if (!network)
     block_cache_refresh();
 #else

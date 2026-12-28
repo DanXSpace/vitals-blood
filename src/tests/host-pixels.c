@@ -94,7 +94,6 @@ int main(int argc, char **argv) {
     assert(rasterize(frames + 1));
     verify(frames, frames + 1);
 
-    // Sibling-buffer copy and mapped rendering must preserve bit-for-bit equality.
     for (int i = 0; i < 2; i++)
       window(&host.frames[i], 1261, 1390);
     size_t map_sz = (size_t)1261 * 1390 * 4;
