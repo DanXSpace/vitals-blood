@@ -1,0 +1,41 @@
+namespace mock
+
+// Exercise the optional driver ABI without accessing a host GPU.
+extern service Output {
+    fn put(dst:u64,@ptr values:[u64],n:u64)->u64="memcpy"
+    fn field(dst:u64,@ptr values:[u32],n:u64)->u64="memcpy"
+    fn compare(bus:u64,expected:std.ffi.CStr)->i32="strcmp"
+}
+@export("nvmlInit_v2") pub fn init()->i32{0}
+@export("nvmlShutdown") pub fn shutdown()->i32{0}
+@export("nvmlDeviceGetHandleByPciBusId_v2") pub fn handle(bus:u64,dst:u64)->i32 needs {Output}{
+    if Output.compare(bus,c"0000:07:00.0")!=0{return 6}
+    let _=Output.put(dst,[42],8)
+    0
+}
+@export("nvmlDeviceGetMemoryInfo") pub fn memory(dev:u64,dst:u64)->i32 needs {Output}{
+    if dev!=42{return 2}
+    let _=Output.put(dst,[8589934592,6442450944,2147483648],24)
+    0
+}
+@export("nvmlDeviceGetUtilizationRates") pub fn activity(dev:u64,dst:u64)->i32 needs {Output}{
+    if dev!=42{return 2}
+    let _=Output.field(dst,[85,28],8)
+    0
+}
+@export("nvmlDeviceGetPcieThroughput") pub fn bandwidth(dev:u64,kind:u32,dst:u64)->i32 needs {Output}{
+    if dev!=42{return 2}
+    let _=Output.field(dst,[if kind==1{2048u32}else{1024u32}],4)
+    0
+}
+@export("nvmlDeviceGetPowerUsage") pub fn power(dev:u64,dst:u64)->i32 needs {Output}{
+    if dev!=42{return 2}
+    let _=Output.field(dst,[121500],4)
+    0
+}
+@export("nvmlDeviceGetTemperature") pub fn temp(dev:u64,kind:u32,dst:u64)->i32 needs {Output}{
+    if dev!=42||kind!=0{return 2}
+    let _=Output.field(dst,[63],4)
+    0
+}
+@export("nvmlDeviceGetFanSpeed") pub fn fan(dev:u64,dst:u64)->i32{3}

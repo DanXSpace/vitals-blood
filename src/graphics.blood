@@ -1,0 +1,178 @@
+namespace vitals
+
+struct Gpu {
+    key:str="",label:str="",busy:u64=std.u64.MAX,vram:u64=std.u64.MAX,
+    temp:u64=std.u64.MAX,lines:Vec<str> = [],awake:bool=false
+}
+@derive(Copy) struct IntelCounter {
+    at:u64=0,idle:u64=std.u64.MAX,energy:u64=std.u64.MAX
+}
+struct Adapter {card:str,path:str,vendor:str,bus:str}
+fn drm_card(s:str)->bool{s.starts_with("card")&&s.len()>4&&number(s[4..s.len()])!=std.u64.MAX}
+fn pci_slot(path:str)->str needs {Kernel}{
+    let buf=Vec.filled<u8>(512,0)
+    let n=Kernel.link(terminated(path),mut buf,512)
+    if n>0&&n<512{
+        let raw=std.text.from_utf8_slice(buf[0..n.to_u64()]) ?? ""
+        let bits=raw.split("/")
+        return bits[bits.len()-1].clone()
+    }
+    for line in attribute("$path/uevent").lines(){
+        if line.starts_with("PCI_SLOT_NAME="){return line[14..line.len()].clone()}
+    }
+    ""
+}
+fn adapters()->Vec<Adapter> needs {Kernel}{
+    let cards=Vec.new<Adapter>()
+    for card in entries("/sys/class/drm"){
+        if !drm_card(card)||cards.len()>=32{continue}
+        let path="/sys/class/drm/$card/device"
+        let vendor=match attribute("$path/vendor"){
+            "0x1002"=>"AMD","0x8086"=>"Intel","0x10de"=>"NVIDIA",_=>""
+        }
+        if vendor.is_empty(){continue}
+        cards.push(Adapter{card:card.clone(),path:path.clone(),vendor,bus:pci_slot(path)})
+    }
+    // The proprietary driver can run without DRM modesetting.
+    for bus in entries("/proc/driver/nvidia/gpus"){
+        if cards.len()>=32||!bus.contains(":"){continue}
+        let found=false
+        for a in cards{if a.bus==bus{found=true;break}}
+        if !found{cards.push(Adapter{card:bus.clone(),bus:bus.clone(),vendor:"NVIDIA",path:"/sys/bus/pci/devices/$bus"})}
+    }
+    cards
+}
+fn gpu_memory(mut g:Gpu,label:str,used:u64,total:u64,free:u64){
+    if total==0||total==std.u64.MAX||used>total{return}
+    let p=scaled(used,total,100)
+    if label=="VRAM"{g.vram=p}
+    g.lines.push("$label   ${size(used/1024)} / ${size(total/1024)}  ($p%)")
+    if label=="VRAM"{
+        let available=if free==std.u64.MAX{total-used}else{free}
+        if available<=total{g.lines.push("VRAM free   ${size(available/1024)}")}
+    }
+}
+fn intel(mut g:Gpu,a:Adapter,previous:IntelCounter,stamp:u64)->IntelCounter needs {Kernel}{
+    let root="/sys/class/drm/${a.card}"
+    let xe="${a.path}/tile0/gt0"
+    let idle=attr("$xe/gtidle/idle_residency_ms")
+    if idle==std.u64.MAX{idle=attr("$root/gt/gt0/rc6_residency_ms")}
+    if idle==std.u64.MAX{idle=attr("$root/power/rc6_residency_ms")}
+    let freq=attr("$xe/freq0/act_freq")
+    if freq==std.u64.MAX{freq=attr("$root/gt/gt0/rps_act_freq_mhz")}
+    if freq==std.u64.MAX{freq=attr("$root/gt_act_freq_mhz")}
+    if freq<100000{g.lines.push("GT clock   $freq MHz")}
+    let energy=std.u64.MAX
+    for name in entries("${a.path}/hwmon"){
+        energy=attr("${a.path}/hwmon/$name/energy1_input")
+        if energy!=std.u64.MAX{break}
+    }
+    let elapsed=sub(stamp,previous.at)
+    if elapsed>0&&energy!=std.u64.MAX&&energy>=previous.energy{
+        let mw=(energy-previous.energy)/elapsed
+        if mw<10000000{g.lines.push("Average power   ${watts(mw)}")}
+    }
+    if g.busy==std.u64.MAX&&idle!=std.u64.MAX{
+        g.awake=true
+        if elapsed>0&&idle>=previous.idle&&idle-previous.idle<=elapsed+5{
+            g.busy=sub(100,scaled(idle-previous.idle,elapsed,100))
+        }
+        g.lines.push("GT awake estimates time outside idle")
+    }
+    IntelCounter{at:stamp,idle,energy}
+}
+fn gpu_sysfs(mut g:Gpu,path:str) needs {Kernel}{
+    let busy=attr("$path/gpu_busy_percent")
+    if busy<=100{g.busy=busy}
+    for heap in ["vram","vis_vram","gtt"]{
+        let total=attr("$path/mem_info_${heap}_total")
+        if total==std.u64.MAX{continue}
+        let label=if heap=="vram"{"VRAM"}else if heap=="gtt"{"GTT"}else{"CPU-visible VRAM"}
+        gpu_memory(mut g,label,attr("$path/mem_info_${heap}_used"),total,std.u64.MAX)
+    }
+    let mem=attr("$path/mem_busy_percent")
+    if mem<=100{g.lines.push("Memory busy   $mem%")}
+    let vendor=attribute("$path/mem_info_vram_vendor")
+    if !vendor.is_empty(){g.lines.push("VRAM vendor   $vendor")}
+}
+fn graphics(mut d:Metrics,mut c:Counters,stamp:u64) needs {Kernel,Nv}{
+    let next=Map.new<str,IntelCounter>()
+    let cards=adapters()
+    for a in cards{
+        let slot=if a.bus.is_empty(){a.card.clone()}else{a.bus.clone()}
+        let g=Gpu{key:"gpu/${a.vendor}/$slot",label:"${a.vendor} · ${a.card}"}
+        let path=a.path.clone()
+        let status=attribute("$path/power/runtime_status")
+        if status=="suspended"||status=="suspending"{g.lines.push("Suspended")}
+        else{
+            if !a.bus.is_empty()&&a.bus!=a.card{g.lines.push("PCI address   ${a.bus}")}
+            gpu_sysfs(mut g,path)
+            if a.vendor=="Intel"{
+                let prev=c.intel.get_cloned(g.key) ?? IntelCounter{}
+                let counter=intel(mut g,a,prev,stamp)
+                next.insert(g.key.clone(),counter)
+            }
+            if a.vendor=="NVIDIA"{nvidia(mut g,mut c,a.bus)}
+            for chip in c.cache.chips{
+                if chip.key!=slot{continue}
+                for line in chip.lines{g.lines.push(line.clone())}
+                if chip.temp<=250{g.temp=chip.temp}
+            }
+            let width=attr("$path/current_link_width")
+            let speed=attribute("$path/current_link_speed")
+            if width>0&&width<=64&&speed.contains("GT/s"){g.lines.push("PCIe link   x$width · $speed")}
+        }
+        let name=if g.awake{"GT awake"}else{"Activity"}
+        d.pages[2].push("${g.label}   $name   ${pct(g.busy)}")
+        for line in g.lines{d.pages[2].push(line.clone())}
+        if g.busy<=100&&(d.values[2]>100||(d.estimated&&!g.awake)||(d.estimated==g.awake&&g.busy>d.values[2])){
+            d.values[2]=g.busy;d.estimated=g.awake
+        }
+        if g.temp<=250&&(d.values[16]>250||g.temp>d.values[16]){d.values[16]=g.temp}
+        d.flows.push(Flow{network:false,key:g.key.clone(),label:g.label.clone(),a:g.busy,b:g.vram})
+        d.gpus.push(move g)
+    }
+    c.intel=move next
+    if cards.is_empty(){d.pages[2].push("No supported GPU detected")}
+}
+
+// amdgpu counts received and sent packets over a second. Payload size
+// is a maximum, so these are upper bounds, not measured byte rates.
+fn pci_rate(raw:str)->str{
+    let w=words(raw)
+    if w.len()!=3{return ""}
+    let rx=number(w[0]);let tx=number(w[1]);let mps=number(w[2])
+    if mps==0||mps>4096||hi(rx,tx)>=std.u64.MAX/mps{return ""}
+    "PCIe est.   RX ≤ ${rate(rx*mps)}   TX ≤ ${rate(tx*mps)}"
+}
+fn pci_sample(key:str)->str needs {Kernel}{
+    for a in adapters(){
+        if a.vendor!="AMD"{continue}
+        let id=if a.bus.is_empty(){a.card.clone()}else{a.bus.clone()}
+        if key!="gpu/AMD/$id"{continue}
+        let path=a.path.clone()
+        let status=attribute("$path/power/runtime_status")
+        if status=="suspended"||status=="suspending"{return ""}
+        return pci_rate(attribute("$path/pcie_bw"))
+    }
+    ""
+}
+// Some drivers block for the whole measurement. Never hold the
+// delivery lock or stall regular sampling during the sysfs read.
+fn pci_worker(lock:std.sync.Mutex<Delivery>,fd:i32,ready:i32) needs {Kernel}{
+    let p=PollFd{fd}
+    loop{
+        let (quit,key)=lock.with {mut d=>(d.quit,d.pci_key.clone())}
+        if quit{return}
+        let delay:i32 = -1
+        if !key.is_empty(){
+            let line=pci_sample(key)
+            let changed=lock.with {mut d=>
+                if d.pci_key==key&&d.pci_text!=line{d.pci_text=move line;true}else{false}
+            }
+            if changed{wake(ready)}
+            delay=if changed{1000}else{3000}
+        }
+        if Kernel.wait(mut p,1,delay)>0{drain(fd)}
+    }
+}

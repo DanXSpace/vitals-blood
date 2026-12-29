@@ -1,0 +1,69 @@
+namespace vitals
+
+// Optional NVML ABI. Only the sampling worker owns the library and
+// uses its function addresses. No GPU handles survive a polling cycle.
+fn nv_open()->u64 needs {Nv}{
+    let lib=Nv.open_library(c"libnvidia-ml.so.1",2)
+    if lib==0{return std.u64.MAX}
+    let init=Nv.library_symbol(lib,c"nvmlInit_v2")
+    if init!=0&&Nv.library_symbol(lib,c"nvmlShutdown")!=0&&Nv.nv_state(init)==0{return lib}
+    let _=Nv.close_library(lib)
+    std.u64.MAX
+}
+fn nv_close(lib:u64) needs {Nv}{
+    if lib==0||lib==std.u64.MAX{return}
+    let shutdown=Nv.library_symbol(lib,c"nvmlShutdown")
+    if shutdown!=0{let _=Nv.nv_state(shutdown)}
+    let _=Nv.close_library(lib)
+}
+fn nv_value(fp:u64,device:u64)->u64 needs {Nv}{
+    let v:Vec<u32> = [0]
+    if fp==0||Nv.nv_pair(fp,device,mut v)!=0{std.u64.MAX}else{v[0].to_u64()}
+}
+fn nv_field(fp:u64,device:u64,kind:u32)->u64 needs {Nv}{
+    let v:Vec<u32> = [0]
+    if fp==0||Nv.nv_metric(fp,device,kind,mut v)!=0{std.u64.MAX}else{v[0].to_u64()}
+}
+fn nvidia(mut g:Gpu,mut c:Counters,bus:str) needs {Nv}{
+    if c.nv==0{c.nv=nv_open()}
+    let lib=c.nv
+    if lib==std.u64.MAX{g.lines.push("NVML unavailable");return}
+    let handle=Nv.library_symbol(lib,c"nvmlDeviceGetHandleByPciBusId_v2")
+    let out:Vec<u64> = [0]
+    if bus.is_empty()||handle==0||Nv.nv_handle(handle,terminated(bus),mut out)!=0||out[0]==0{
+        g.lines.push("NVML device unavailable");return
+    }
+    let dev=out[0]
+    let name=Nv.library_symbol(lib,c"nvmlDeviceGetName")
+    let buf=Vec.filled<u8>(128,0)
+    if name!=0&&Nv.nv_name(name,dev,mut buf,128)==0{
+        let n:u64=0
+        while n<128&&buf[n]!=0{n+=1}
+        let model=std.text.from_utf8_slice(buf[0..n]) ?? ""
+        if !model.is_empty(){g.lines.push(model.clone())}
+    }
+    let util=Nv.library_symbol(lib,c"nvmlDeviceGetUtilizationRates")
+    let u:Vec<u32> = [0,0]
+    if util!=0&&Nv.nv_pair(util,dev,mut u)==0{
+        if u[0]<=100{g.busy=u[0].to_u64()}
+        if u[1]<=100{g.lines.push("Memory busy   ${u[1]}%")}
+    }
+    // nvmlMemory_t v1 has total, free and used in bytes.
+    let memory=Nv.library_symbol(lib,c"nvmlDeviceGetMemoryInfo")
+    let m:Vec<u64> = [0,0,0]
+    if memory!=0&&Nv.nv_memory(memory,dev,mut m)==0{gpu_memory(mut g,"VRAM",m[2],m[0],m[1])}
+    let power=nv_value(Nv.library_symbol(lib,c"nvmlDeviceGetPowerUsage"),dev)
+    if power<10000000{g.lines.push("Power   ${watts(power)}")}
+    let temp=nv_field(Nv.library_symbol(lib,c"nvmlDeviceGetTemperature"),dev,0)
+    if temp<=250{g.temp=temp;g.lines.push("GPU   $temp C")}
+    let fan=nv_value(Nv.library_symbol(lib,c"nvmlDeviceGetFanSpeed"),dev)
+    if fan<=200{g.lines.push("Fan   $fan%")}
+    let freq=Nv.library_symbol(lib,c"nvmlDeviceGetClockInfo")
+    let core=nv_field(freq,dev,0);let mem=nv_field(freq,dev,2)
+    if core<100000{g.lines.push("Core clock   $core MHz")}
+    if mem<100000{g.lines.push("Memory clock   $mem MHz")}
+    let pcie=Nv.library_symbol(lib,c"nvmlDeviceGetPcieThroughput")
+    let rx=nv_field(pcie,dev,1);let tx=nv_field(pcie,dev,0)
+    if rx!=std.u64.MAX{g.lines.push("PCIe RX   ${rate(rx*1024)}")}
+    if tx!=std.u64.MAX{g.lines.push("PCIe TX   ${rate(tx*1024)}")}
+}

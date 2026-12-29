@@ -29,7 +29,7 @@ The core outcome is a trustworthy decision. The user can identify a candidate, i
 3. As a developer, I want to compare total CPU utilisation with individual logical CPUs, so that I can spot a single busy thread.
 4. As a developer, I want frequency, temperature, load averages and CPU pressure together, so that I can interpret sustained CPU activity.
 5. As a user, I want available memory, cache, swap and memory pressure distinguished, so that I can tell when memory is genuinely scarce.
-6. As an AMD user, I want GPU activity, VRAM, temperatures, power, fans and clocks where supported, so that I can examine graphics workloads.
+6. As a user of AMD, NVIDIA or Intel graphics, I want to select each GPU and inspect available activity, VRAM, temperatures, power, fans, clocks and PCIe readings.
 7. As a user, I want per-interface network rates and totals, so that I can identify the active connection.
 8. As a user, I want mounted filesystem capacity separate from physical disk activity, so that I can distinguish low space from contention.
 9. As a developer, I want eligible process disk activity alongside system I/O pressure, so that I can investigate slow builds.
@@ -107,11 +107,11 @@ Keep the monitoring engine independent of the desktop. Collectors supply timesta
 |---|---|---|
 | CPU | Total and logical CPU utilisation, frequencies, temperature, load averages and pressure | 1 s for activity |
 | Memory | Total, available, used, cached, swap and pressure | 1 s |
-| AMD GPU | Utilisation, VRAM, edge and hotspot temperature, power, fan speed and clocks where exposed | 1 s for activity |
+| GPUs | Per-device activity, VRAM, temperatures, power, fan speed, clocks and PCIe data where exposed. Label Intel awake time and AMD traffic estimates separately. | 1 s default for activity |
 | Network | System and per-interface receive and transmit rates and totals | 1 s |
 | Storage | Per-device read and write rates, I/O pressure and process I/O where readable | 1 s for devices |
 | Processes | Identity, parentage, user, state, CPU, memory and available I/O | 2 s |
-| Sensors | CPU, GPU, motherboard and NVMe temperatures where available | 2 s |
+| Sensors | CPU package and core, GPU, motherboard and NVMe temperatures, fan speeds and voltages where available | 2 s |
 | Filesystems | Capacity, used and available space by mount | 30 s |
 | Desktop | Window, focus and workspace changes with reconciliation after reconnect | Event-driven |
 | Battery | System battery level and charging state, ignoring peripheral batteries | Low-frequency sampling |
@@ -219,11 +219,11 @@ Publish the benchmark procedure, hardware, compositor, display scale, window siz
 ## Out of Scope
 
 - Windows, macOS, a separate terminal interface, a floating overlay as the primary UI and automatic replacement of btop.
-- NVIDIA and Intel GPU collectors, advanced battery analytics, power profiling, CPU throttling detection and process context-switch analysis.
+- Advanced battery analytics, power profiling, CPU throttling detection and process context-switch analysis.
 - Persistent history, an always-on daemon, a bar widget, desktop notifications and background recording after exit.
 - Docker-specific grouping or management, per-application bandwidth accounting, SMART diagnostics, file discovery and space reclamation.
 - Whole-group termination, priority changes, service management, automatic remediation and privileged helpers.
-- Drag-and-drop dashboard editing, a graphical settings editor, Flatpak and AppImage packaging.
+- Drag-and-drop dashboard editing, Flatpak and AppImage packaging.
 - Cloud services, AI diagnosis, telemetry and automatic upload of user data.
 
 ## Further Notes

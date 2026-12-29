@@ -28,13 +28,18 @@ fn apply_flows(mut ctx:Live,frame:FlowFrame){
     }
     ctx.devices=move devices
 }
+fn gpu_page(s:App)->bool{s.page==6&&s.previous==2}
+fn same_panel(d:Device,s:App)->bool{
+    d.network==(s.page==2)&&d.key.starts_with("gpu/")==gpu_page(s)
+}
 fn device_index(ctx:Live,s:App)->u64{
     let net=s.page==2
-    let key=if net{s.net_key.clone()}else{s.disk_key.clone()}
+    let key=if gpu_page(s){s.gpu_key.clone()}else if net{s.net_key.clone()}else{s.disk_key.clone()}
     let all=ctx.devices.len()
     for j in 0..ctx.devices.len(){
         let d=ctx.devices[j]
-        if d.network!=net{continue}
+        if !same_panel(d,s){continue}
+        if gpu_page(s)&&all==ctx.devices.len(){all=j}
         if d.key==key{return j}
         if d.key=="net"||d.key=="disk"{all=j}
     }
@@ -45,8 +50,8 @@ fn cycle_device(ctx:Live,mut s:App,forward:bool){
     let at=device_index(ctx,s)
     for j in 1..=n{
         let i=if forward{(at+j)%n}else{(at+n-j)%n}
-        if ctx.devices[i].network!=(s.page==2){continue}
-        if s.page==2{s.net_key=ctx.devices[i].key.clone()}else{s.disk_key=ctx.devices[i].key.clone()}
+        if !same_panel(ctx.devices[i],s){continue}
+        if gpu_page(s){s.gpu_key=ctx.devices[i].key.clone()}else if s.page==2{s.net_key=ctx.devices[i].key.clone()}else{s.disk_key=ctx.devices[i].key.clone()}
         s.cursor=0;s.scroll=0
         break
     }
@@ -57,7 +62,12 @@ fn device_panel(mut ops:Vec<Paint>,ctx:Live,mut s:App,y:u64)->u64 needs {Desktop
     button(mut ops,ctx,mut s,14,y,7,"< Back",27)
     if i>=ctx.devices.len(){return y+30}
     let d=ctx.devices[i]
-    if d.network{s.net_key=d.key.clone()}else{s.disk_key=d.key.clone()}
+    let gpu=gpu_page(s)
+    let activity="Activity"
+    if gpu{
+        s.gpu_key=d.key.clone()
+        for g in ctx.data.gpus{if g.key==d.key&&g.awake{activity="GT awake"}}
+    }else if d.network{s.net_key=d.key.clone()}else{s.disk_key=d.key.clone()}
     button(mut ops,ctx,mut s,w-139,y,7,"B Prev",98)
     button(mut ops,ctx,mut s,w-73,y,7,"N Next",110)
     let top=y+26
@@ -70,13 +80,15 @@ fn device_panel(mut ops:Vec<Paint>,ctx:Live,mut s:App,y:u64)->u64 needs {Desktop
     let span=w-31
     let start=top
     for j in 0..2{
-        let label=if d.network{if j==0{"RX"}else{"TX"}}else if j==0{"Read"}else{"Write"}
+        let label=if gpu{if j==0{activity.clone()}else{"VRAM"}}else if d.network{if j==0{"RX"}else{"TX"}}else if j==0{"Read"}else{"Write"}
         let v=if j==0{value.a}else{value.b}
-        let color:u64=if j==1{if d.network{26}else{25}}else if d.network{6}else{5}
-        text(mut ops,ctx,15,top,13,if j==1{3}else{color},"$label   ${rate(v)}")
+        let color:u64=if gpu{if j==0{4}else{3}}else if j==1{if d.network{26}else{25}}else if d.network{6}else{5}
+        let reading=if gpu{pct(v)}else{rate(v)}
+        text(mut ops,ctx,15,top,13,if j==1{3}else{color},"$label   $reading")
         if h>=24{
-            let peak=trend_plot(mut ops,ctx,d.trend,at,step,s.range,j==1,15,top+9,span,h,color)
-            if w>=410{text(mut ops,ctx,w-185,top,12,11,"Peak  ${rate(peak)}")}
+            let peak=trend_plot(mut ops,ctx,d.trend,at,step,s.range,j==1,15,top+9,span,h,color,gpu)
+            let maximum=if gpu{pct(peak)}else{rate(peak)}
+            if w>=410{text(mut ops,ctx,w-185,top,12,11,"Peak  $maximum")}
             let x=15+((s.range-s.cursor)*span+s.range/2)/s.range
             box(mut ops,ctx,x,top+9,1,h,11)
             top+=h+12

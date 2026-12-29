@@ -7,7 +7,7 @@ fn preferences() -> Config needs {std.sys.Env,std.sys.Fs} {
 }
 
 fn needs_details(app:App)->bool{app.page==4||(app.page==6&&app.previous==0)}
-fn session(move config:Config,face:u64,window:u64,mut screen:Screen,lock:std.sync.Mutex<Delivery>,ready:i32,control:i32) needs {Desktop,Wayland,Startup,Kernel,Ipc,std.sys.Fs,std.sys.Env}{
+fn session(move config:Config,face:u64,window:u64,mut screen:Screen,lock:std.sync.Mutex<Delivery>,ready:i32,control:i32,pci:i32) needs {Desktop,Wayland,Startup,Kernel,Ipc,std.sys.Fs,std.sys.Env}{
     let ctx=Live{face,window,period:config.period,span:config.minutes*60000,palette:palette()}
     defer free_fonts(mut ctx)
     defer clear_icons(mut ctx)
@@ -20,6 +20,7 @@ fn session(move config:Config,face:u64,window:u64,mut screen:Screen,lock:std.syn
     let colour_stamp=modified(colours_file)
     let app=create(move config)
     graph_palette(mut ctx.palette,app.config.colours)
+    let requested=""
     let dirty=true
     let first=true
     let theme=now(1)+500
@@ -74,6 +75,14 @@ fn session(move config:Config,face:u64,window:u64,mut screen:Screen,lock:std.syn
             dirty=!render(mut ctx,mut app,mut screen)
             if first&&!dirty{first=false;release_startup_pages()}
         }
+        if pci>=0{
+            let key=if gpu_page(app)&&!app.hidden&&!app.paused&&app.gpu_key.starts_with("gpu/AMD/"){app.gpu_key.clone()}else{""}
+            if key!=requested{
+                requested=key.clone()
+                lock.with {mut d=>d.pci_key=move key;d.pci_text=""}
+                wake(pci)
+            }
+        }
         let delay:u64=if app.hidden{1500}else if dirty||app.transition>0{12}else{500}
         let e=wait_event(mut ctx,screen,ready,delay)
         ctx.seen=!dirty&&(screen.ack==0||Wayland.data(screen.ack)==0)
@@ -119,7 +128,7 @@ fn session(move config:Config,face:u64,window:u64,mut screen:Screen,lock:std.syn
         dirty=true
     }
 }
-fn run()->u8 needs {std.tasks.Tasks,Desktop,Wayland,Startup,Kernel,Ipc,std.sys.Fs,std.sys.Env}{
+fn run()->u8 needs {Nv,std.tasks.Tasks,Desktop,Wayland,Startup,Kernel,Ipc,std.sys.Fs,std.sys.Env}{
     let cfg=preferences()
     let control=Kernel.event(0,0x80800)
     defer close_fd(control)
@@ -150,19 +159,24 @@ fn run()->u8 needs {std.tasks.Tasks,Desktop,Wayland,Startup,Kernel,Ipc,std.sys.F
     release_startup_pages()
     let period=cfg.period
     let socket=socket_path()
+    let pci=if std.tasks.Tasks.width()>1{Kernel.event(0,0x80800)}else{-1}
+    defer close_fd(pci)
     let lock=std.sync.Mutex.new(Delivery{})
     scope{
         let job=fork {worker(socket,lock,period,control,ready)}
-        session(move cfg,face,window,mut screen,lock,ready,control)
+        let bus=fork {if pci>=0{pci_worker(lock,pci,ready)}}
+        session(move cfg,face,window,mut screen,lock,ready,control,pci)
         lock.with {mut d=>d.quit=true}
         wake(control)
+        if pci>=0{wake(pci)}
+        std.tasks.Task.join_ok(move bus)
         std.tasks.Task.join_ok(move job)
     }
     let _=std.sync.Mutex.into_inner(move lock)
     0
 }
 pub fn main()->u8{
-    provide {std.sys.Host,std.tasks.PoolTasks,Startup,Desktop,Kernel,Wayland,Ipc}{run()}
+    provide {std.Unsafe}{provide {Nv,std.sys.Host,std.tasks.PoolTasks,Startup,Desktop,Kernel,Wayland,Ipc}{run()}}
 }
 
 fn modified(path:Vec<u8>)->(u64,u64,u64) needs {Kernel}{

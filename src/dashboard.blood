@@ -60,7 +60,7 @@ fn header(mut ops:Vec<Paint>,ctx:Live,mut s:App)->u64 needs {Desktop}{
         let c=k+2
         tap(mut s,x,y,dx-8,dy-2,if k==4{51}else{200+k})
         box(mut ops,ctx,x,y,dx-8,1,20+k)
-        text(mut ops,ctx,x,y+22,13,c,if k==4{if dx>=210{"3 Network"}else{"RX"}}else if dx>=180{"${k+6} ${title(k)}"}else{title(k)})
+        text(mut ops,ctx,x,y+22,13,c,if k==2&&ctx.data.estimated{"GT awake"}else if k==4{if dx>=210{"3 Network"}else{"RX"}}else if dx>=180{"${k+6} ${title(k)}"}else{title(k)})
         if k==4{text(mut ops,ctx,x+dx-99,y+22,13,1,clip(rate(metric(ctx,k)),11))}
         else{text(mut ops,ctx,x+dx-60,y+22,16,1,pct(metric(ctx,k)))}
         if dy==48{chart(mut ops,ctx,x,y+25,dx-9,18,k,s.range)}
@@ -178,8 +178,8 @@ fn rows(mut ops:Vec<Paint>,ctx:Live,mut s:App,y:u64) needs {Desktop} {
         if !compact_sort{text(mut ops,ctx,cpu_x,yy,13,2,process_usage(ctx,i))}
         if sparks{
             let slot=track(mut s,s.rows[k].identity,observe_task(ctx.tasks[i],ctx.scanned))
-            let _=trend_plot(mut ops,ctx,s.traces[slot].trend,ctx.scanned,2000,60,false,cpu_x+76,yy-15,68,18,2)
-            let _=trend_plot(mut ops,ctx,s.traces[slot].trend,ctx.scanned,2000,60,true,mem_x+103,yy-15,66,18,3)
+            let _=trend_plot(mut ops,ctx,s.traces[slot].trend,ctx.scanned,2000,60,false,cpu_x+76,yy-15,68,18,2,false)
+            let _=trend_plot(mut ops,ctx,s.traces[slot].trend,ctx.scanned,2000,60,true,mem_x+103,yy-15,66,18,3,false)
         }
         let mark=if field(ctx,i,12)==1{" P"}else if grouped{" *"}else{""}
         text(mut ops,ctx,mem_x,yy,13,3,"${size(field(ctx,i,1))}$mark")

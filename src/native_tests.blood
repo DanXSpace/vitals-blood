@@ -347,3 +347,30 @@ test "extended filters and sort order use raw process fields"{
     assert s.rows.len()==1&&s.rows[0].identity.pid==21
     for query in ["threads:>","io:>2","kernel:maybe","pid:five"]{assert !valid_filter(query.split(" "))}
 }
+
+test "GPU histories are isolated from disks and follow the device across reorder and removal"{
+    let ctx=Live{}
+    let s=create(parse_config(""))
+    let a=Flow{key:"gpu/AMD/1",label:"AMD",network:false,a:7,b:14}
+    let b=Flow{key:"gpu/Intel/2",label:"Intel",network:false,a:75,b:std.u64.MAX}
+    let disk=Flow{key:"disk",label:"Disk",network:false,a:90,b:95}
+    apply_flows(mut ctx,FlowFrame{at:1000,flows:[a.clone(),disk.clone(),b.clone()]})
+    s.page=3
+    cycle_device(ctx,mut s,true)
+    assert s.disk_key=="disk"
+    s.page=6;s.previous=2
+    cycle_device(ctx,mut s,true)
+    assert s.gpu_key==b.key
+    apply_flows(mut ctx,FlowFrame{at:2000,flows:[b.clone(),a.clone()]})
+    assert device_index(ctx,s)==0
+    assert pair_at(ctx.devices[0].trend,2000,1,1000).a==75
+    apply_flows(mut ctx,FlowFrame{at:3000,flows:[disk.clone(),a.clone()]})
+    assert device_index(ctx,s)==1
+}
+test "malformed PCIe and memory readings remain unavailable"{
+    for raw in ["","10 20","10 20 0","-1 0 128","18446744073709551614 1 256"]{assert pci_rate(raw).is_empty()}
+    let g=Gpu{}
+    gpu_memory(mut g,"VRAM",100,0,0)
+    gpu_memory(mut g,"VRAM",101,100,0)
+    assert g.vram==std.u64.MAX&&g.lines.is_empty()
+}

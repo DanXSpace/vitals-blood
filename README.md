@@ -50,6 +50,20 @@ Press `3` for Network or `4` for Storage. Use `N` and `B` or click Next and Prev
 
 Activity history follows the selected refresh interval. Individual device histories keep up to one reading per second. Up to 32 interfaces and 32 physical disks have individual histories. Totals include all eligible devices. Device replacement starts a new history.
 
+### Inspect GPUs and cooling
+
+Press `8` to see GPU activity and VRAM history. Press `N` or `B` to change cards and scroll with `J` or `K` for power, fans, clocks, memory and PCIe details. The two graphs use a fixed 0–100% scale. Overview shows the highest reported activity among up to 32 GPUs. Device histories follow the PCI address when available.
+
+| Driver | Available readings depend on hardware and permissions |
+|---|---|
+| AMDGPU | Activity, used and free VRAM, CPU-visible VRAM, GTT, memory activity, temperatures, clocks, power and fan RPM. Where the driver exports [PCIe packet counts](https://docs.kernel.org/next/gpu/amdgpu/driver-misc.html#pcie-bw), RX and TX are upper bounds based on maximum payload size. |
+| Intel i915 and Xe | Graphics clock, hardware sensors and average power from energy counters. When direct activity is missing, **GT awake** estimates time outside the graphics tile’s idle state. Overview uses it only if no card reports utilization. |
+| NVIDIA | Vitals loads the driver’s optional [NVML library](https://docs.nvidia.com/deploy/nvml-api/620/api/group__nvmlDeviceQueries.html) to read activity, memory, fan percentage, temperature, clocks, power and PCIe throughput. No command-line helper is needed. |
+
+PCIe link speed and width describe the connection. They do not measure traffic. Integrated GPUs may have no dedicated VRAM. A dash means no sample is available. Vitals skips cards reported as suspended.
+
+Press `6` for CPU temperatures and `5` for the full sensor list, including motherboard temperatures, voltages and fan speeds. Vitals keeps the kernel’s sensor labels. If your CPU reports only package or chiplet temperatures, those readings stay separate from the logical CPU rows.
+
 ## Keyboard reference
 
 | Keys | Action |
@@ -62,7 +76,7 @@ Activity history follows the selected refresh interval. Individual device histor
 | `W` · `G` | Choose a workspace or toggle process grouping |
 | `V` · `H` · `L` | Toggle the process tree, fold or expand a branch |
 | `Enter` · `U` | Inspect the selection, then open the thread list for an individual process |
-| `B` · `N` | Previous or next device on Network and Storage |
+| `B` · `N` | Previous or next GPU, network interface or disk |
 | `S` · `R` | Cycle the sort column or reverse its order |
 | `L` · `H` · `E` | Expand, collapse, or open members from group inspection |
 | `?` · `Q` | Show help or quit outside text entry |
@@ -126,7 +140,7 @@ For lower CPU usage, set `refresh_interval_ms = 2000` to match btop’s default 
 
 ## Verification and limits
 
-From `tools/`, run `blood run -- test` for unit and integration tests. Use `blood run -- smoke` for the private Sway checks and `blood run -- present` for compositor presentation feedback. The [tool guide](tools/README.md) lists commands and dependencies. Hardware coverage depends on readable procfs, sysfs and hwmon data. GPU support targets the first awake AMD device. Intel and NVIDIA GPU telemetry is outside this release. Cairo controls currently lack a screen-reader accessibility tree. No X11 backend.
+From `tools/`, run `blood run -- test` for unit and integration tests. Use `blood run -- smoke` for the private Sway checks and `blood run -- present` for compositor presentation feedback. The [tool guide](tools/README.md) lists commands and dependencies. Hardware coverage depends on readable procfs, sysfs and hwmon data. Cairo controls currently lack a screen-reader accessibility tree. No X11 backend.
 
 ## Inside Vitals
 

@@ -45,6 +45,14 @@ fn workflows(dir:str) needs {std.sys.Fs,std.sys.Process,std.sys.Stdio} fails {st
     assert frames[7].contains("Frozen")&&frames[8].contains("Live")
     assert frames[9].contains("Runtime")
     assert !std.text.join(frames,"").contains("Sent ")
+    for width in [360u64,1040]{
+        frames=simulate(dir,"56,110,52,110,56,98,54",width,720,["GPUS=1"])
+        assert frames[1].contains("AMD")&&frames[1].contains("VRAM   75%")&&frames[1].contains("edge   44 C")
+        assert frames[2].contains("Intel")&&frames[2].contains("GT awake   15%")&&frames[2].contains("VRAM   —")
+        assert frames[4].contains("sda")&&frames[5].contains("Intel")&&frames[6].contains("AMD")
+        assert frames[7].contains("Core 2   59 C")
+    }
+    std.sys.Stdio.eprintln("PASS GPU switching, isolated disk selection and CPU temperatures at 360 and 1040 pixels")
     frames=simulate(dir,"51,110,98,52,110,51,110,52",1040,720,[])
     assert frames[1].contains("All interfaces")&&frames[2].contains("lan0")&&frames[2].contains("RX   2 KiB/s")
     assert frames[3].contains("All interfaces")&&frames[4].contains("All disks")

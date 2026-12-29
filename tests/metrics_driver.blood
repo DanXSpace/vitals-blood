@@ -29,12 +29,12 @@ fn page(ctx:Live,k:u64)->Vec<str>{
     lines
 }
 pub fn main() fails {std.sys.IoError}{
-    provide {std.sys.Host,Kernel}{
+    provide {std.Unsafe}{provide {std.sys.Host,Kernel,Nv}{
         assert std.sys.Fs.exists(".fixture")?
-        if std.os.args()[0]=="basic"{basic()?}else{production()?}
+        if std.os.args()[0]=="basic"{basic()?}else if std.os.args()[0]=="hardware"{hardware_metrics()?}else{production()?}}
     }
 }
-fn basic() needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,Kernel} fails {std.sys.IoError}{
+fn basic() needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,Kernel,Nv} fails {std.sys.IoError}{
     let ctx=Live{}
     let c=Counters{}
     put("proc/stat","cpu 100 0 0 500 0 0 0 0 100 0\ncpu0 100 0 0 400")?
@@ -86,6 +86,7 @@ fn basic() needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,Kernel} fails {std.sy
     put("${gpu}mem_info_vram_used","536870912")?
     let chip="sys/class/hwmon/hwmon7/"
     put("${chip}name","amdgpu")?
+    put("${chip}device/drm/card7/uevent","")?
     put("${chip}temp1_label","edge")?
     put("${chip}temp1_input","64000")?
     put("${chip}temp2_label","junction")?
@@ -244,7 +245,7 @@ fn basic() needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,Kernel} fails {std.sy
     assert reading(ctx,18,1)==100&&reading(ctx,30,1)==2
     std.sys.Stdio.eprintln("PASS non-contiguous processor identifiers")
 }
-fn production() needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,Kernel} fails {std.sys.IoError}{
+fn production() needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,Kernel,Nv} fails {std.sys.IoError}{
     let ctx=Live{}
     let c=Counters{}
     let fd_before=entries("/proc/self/fd").len()
@@ -262,6 +263,7 @@ fn production() needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,Kernel} fails {s
     assert reading(ctx,21,0)==2
     command(["mv",h0.clone(),"retired"])
     put("${h0}name","amdgpu")?
+    put("${h0}device/drm/card0/uevent","")?
     put("${h0}device/power/runtime_status","suspended")?
     put("${h0}temp1_input","67000")?
     put("${h0}power1_average","")?
@@ -447,4 +449,75 @@ fn production() needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,Kernel} fails {s
     assert reading(ctx,1,0)==20&&reading(ctx,9,0)==0
     assert entries("/proc/self/fd").len()<=fd_before
     std.sys.Stdio.eprintln("PASS production metric caches, recovery, scaling and shutdown")
+}
+
+fn hardware_metrics() needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,Kernel,Nv} fails {std.sys.IoError}{
+    let c=Counters{}
+    defer nv_close(c.nv)
+    let amd="sys/class/drm/card1/device"
+    let intel="sys/class/drm/card4/device"
+    let nvidia="sys/class/drm/card7/device"
+    put("$amd/vendor","0x1002")?
+    put("$amd/gpu_busy_percent","23")?
+    put("$amd/pcie_bw","2048 4096 512")?
+    put("$amd/mem_info_vram_used","1048576")?
+    put("$amd/mem_info_vram_total","4194304")?
+    put("$amd/current_link_speed","16.0 GT/s PCIe")?
+    put("$amd/current_link_width","8")?
+    put("$intel/vendor","0x8086")?
+    put("$intel/hwmon/hwmon9/energy1_input","2000000")?
+    put("$intel/tile0/gt0/gtidle/idle_residency_ms","1000")?
+    put("$intel/tile0/gt0/freq0/act_freq","1400")?
+    put("$nvidia/vendor","0x10de")?
+    put("$nvidia/uevent","PCI_SLOT_NAME=0000:07:00.0")?
+    put("proc/driver/nvidia/gpus/0000:07:00.0/information","mock")?
+    let root="sys/class/hwmon"
+    put("$root/hwmon1/name","amdgpu")?
+    put("$root/hwmon1/temp1_input","41000")?
+    put("$root/hwmon1/device/drm/card1/dev","226:1")?
+    put("$root/hwmon2/name","coretemp")?
+    put("$root/hwmon2/temp2_input","55000")?
+    put("$root/hwmon2/temp2_label","Core 7")?
+    put("$root/hwmon3/name","nct6775")?
+    put("$root/hwmon3/fan2_label","Chassis")?
+    put("$root/hwmon3/fan2_input","0")?
+    put("$root/hwmon3/in0_label","Vcore")?
+    put("$root/hwmon3/in0_input","1150")?
+    let d=collect_metrics(mut c,1000)
+    assert d.gpus.len()==3&&d.values[2]==85
+    assert d.core_temps.len()==1&&d.core_temps[0].contains("Core 7   55 C")
+    let board=std.text.join(d.pages[5],"\n")
+    assert board.contains("Chassis   0 RPM")&&board.contains("Vcore   1150 mV")
+    assert pci_sample("gpu/AMD/card1")=="PCIe est.   RX ≤ 1 MiB/s   TX ≤ 2 MiB/s"
+    put("$intel/tile0/gt0/gtidle/idle_residency_ms","1600")?
+    put("$intel/hwmon/hwmon9/energy1_input","15200000")?
+    d=collect_metrics(mut c,2000)
+    for g in d.gpus{
+        let lines=std.text.join(g.lines,"\n")
+        if g.key=="gpu/AMD/card1"{
+            assert g.busy==23&&g.temp==41&&g.vram==25
+            assert lines.contains("VRAM free   3 MiB")&&lines.contains("x8 · 16.0 GT/s")
+        }else if g.key=="gpu/Intel/card4"{
+            assert lines.contains("Average power   13.2 W")
+            assert g.awake&&g.busy==40&&lines.contains("1400 MHz")
+            assert g.temp==std.u64.MAX&&g.vram==std.u64.MAX
+        }else{
+            assert g.key=="gpu/NVIDIA/0000:07:00.0"&&g.busy==85&&g.temp==63&&g.vram==25
+            assert lines.contains("121.5 W")&&!lines.contains("Fan")
+            assert lines.contains("PCIe RX   2 MiB/s")&&lines.contains("PCIe TX   1 MiB/s")
+        }
+    }
+    put("$amd/power/runtime_status","suspended")?
+    put("$intel/tile0/gt0/gtidle/idle_residency_ms","30")?
+    remove_tree("sys/class/drm/card7")
+    d=collect_metrics(mut c,3000)
+    assert d.gpus.len()==3&&d.values[2]==85
+    assert pci_sample("gpu/AMD/card1").is_empty()
+    for g in d.gpus{if !g.key.starts_with("gpu/NVIDIA/"){assert g.busy==std.u64.MAX}}
+    remove_tree("sys/class/drm/card4/device/tile0")
+    put("sys/class/drm/card4/gt/gt0/rc6_residency_ms","300")?
+    put("sys/class/drm/card4/gt/gt0/rps_act_freq_mhz","850")?
+    d=collect_metrics(mut c,4000)
+    assert std.text.join(d.pages[2],"\n").contains("850 MHz")
+    std.sys.Stdio.eprintln("PASS AMD, Intel Xe/i915, mock NVML, DRM fallback, core and board sensors")
 }

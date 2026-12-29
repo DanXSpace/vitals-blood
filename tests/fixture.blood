@@ -56,6 +56,13 @@ fn fixture() needs {Desktop,Kernel,Ipc,std.sys.Fs,std.sys.Env,std.sys.Stdio} fai
     let trace=file("guest.csv").lines()
     for j in 0..6{ctx.data.pages[j].push("Detail $j")}
     ctx.data.values[7]=1800;ctx.data.values[11]=31457280
+    if enabled("GPUS"){
+        ctx.data.gpus=[
+            Gpu{key:"gpu/AMD/1",label:"AMD · card1",lines:["edge   44 C"]},
+            Gpu{key:"gpu/Intel/2",label:"Intel · card2",lines:["GT clock   800 MHz"],awake:true}
+        ]
+        ctx.data.core_temps=["coretemp · hwmon1   Core 2   59 C"]
+    }
     ctx.data.values[17]=16
     for j in 0..16{ctx.data.cores.push(Core{id:j,usage:0,mhz:0})}
     for t in 0..=keys.len(){
@@ -63,12 +70,17 @@ fn fixture() needs {Desktop,Kernel,Ipc,std.sys.Fs,std.sys.Env,std.sys.Stdio} fai
         if !s.paused&&(s.mode==.Browse||s.mode==.Search){
             ctx.tasks=fixture_tasks(t)
             ctx.scanned=sample(ctx,0,99)
-            apply_flows(mut ctx,FlowFrame{at:ctx.scanned,flows:[
+            let flows:Vec<Flow> = [
                 Flow{network:true,key:"net:1:lan",label:"lan0",a:2048,b:1024},
                 Flow{network:true,key:"net",label:"All interfaces",a:4096,b:2048},
                 Flow{network:false,key:"disk:2:sda",label:"sda",a:8192,b:16384},
                 Flow{network:false,key:"disk",label:"All disks",a:16384,b:32768}
-            ]})
+            ]
+            if enabled("GPUS"){
+                flows.push(Flow{network:false,key:"gpu/AMD/1",label:"AMD · card1",a:25,b:75})
+                flows.push(Flow{network:false,key:"gpu/Intel/2",label:"Intel · card2",a:15,b:std.u64.MAX})
+            }
+            apply_flows(mut ctx,FlowFrame{at:ctx.scanned,flows:move flows})
             rebuild(ctx,mut s)
             diagnose(ctx,mut s)
         }

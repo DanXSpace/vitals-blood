@@ -23,7 +23,7 @@ fn pair_at(t:Trend,stamp:u64,age:u64,step:u64)->Dot{
     }
     best
 }
-fn trend_plot(mut ops:Vec<Paint>,ctx:Live,t:Trend,at:u64,step:u64,span:u64,second:bool,x:u64,y:u64,w:u64,h:u64,color:u64)->u64{
+fn trend_plot(mut ops:Vec<Paint>,ctx:Live,t:Trend,at:u64,step:u64,span:u64,second:bool,x:u64,y:u64,w:u64,h:u64,color:u64,fixed:bool)->u64{
     let points=Vec.new<u64>()
     let peak:u64=0;let valid=false
     let n=hi(1,span)
@@ -33,7 +33,7 @@ fn trend_plot(mut ops:Vec<Paint>,ctx:Live,t:Trend,at:u64,step:u64,span:u64,secon
         if v!=std.u64.MAX{peak=hi(peak,v);valid=true}
         points.push(v)
     }
-    for value in mut points{if value!=std.u64.MAX{value=scaled(value,hi(peak,1),100)}}
+    for value in mut points{if value!=std.u64.MAX{value=scaled(value,if fixed{100}else{hi(peak,1)},100)}}
     plot(mut ops,ctx,x,y,w,h,color,points,0)
     if valid{peak}else{std.u64.MAX}
 }

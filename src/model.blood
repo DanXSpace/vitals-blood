@@ -7,7 +7,7 @@ struct Space { id:u64, kb:u64=0, cpu:u64=std.u64.MAX, partial_cpu:bool=false, sh
 struct App {
     settings:Settings=Settings{},
     thread_view:bool=false,thread_scroll:u64=0,thread_lines:Vec<ThreadRow> = [],thread_ready:bool=false,
-    net_key:str="net",disk_key:str="disk",
+    gpu_key:str="",net_key:str="net",disk_key:str="disk",
     traces:Vec<TaskTrace> = [],watch:Watch=Watch{},
     tree:bool=false,folds:Map<u64,u64> = Map.new<u64,u64>()
     back_cursor:u64=0, back_scroll:u64=0, back_range:u64=60

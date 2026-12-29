@@ -1,6 +1,7 @@
 namespace vitals
 
 struct Metrics {
+    estimated:bool=false,chips:Vec<Gpu> = [],gpus:Vec<Gpu> = [],core_temps:Vec<str> = [],
     flows:Vec<Flow> = [],
     values:Vec<u64> = [],cores:Vec<Core> = [],pages:Vec<Vec<str>> = [],
     mount:str="",alarm:str="",sensor:str="",battery:str=""
@@ -8,6 +9,7 @@ struct Metrics {
 @derive(Copy) struct Core {id:u64,usage:u64,mhz:u64}
 @derive(Copy) struct Pair {a:u64,b:u64}
 struct Counters {
+    nv:u64=0,intel:Map<str,IntelCounter> = Map.new<str,IntelCounter>(),
     details:bool=true,energy:Map<str,Pair> = Map.new<str,Pair>(),power_at:u64=0,
     last:u64=0,cpu:Map<u64,Pair> = Map.new<u64,Pair>(),io:Map<str,Pair> = Map.new<str,Pair>(),
     model:str="",mounts:u64=0,thermal:u64=0,charge:u64=0,cache:Metrics=Metrics{}
@@ -303,38 +305,35 @@ fn battery(mut d:Metrics) needs {std.sys.Fs,Kernel}{
     }
 }
 fn sensors(mut d:Metrics,details:bool) needs {std.sys.Fs,Kernel}{
-    d.pages[5].clear();d.pages[2].clear()
+    d.pages[5].clear();d.chips.clear();d.core_temps.clear()
     d.sensor="";d.alarm=""
     for k in [6u64,16,21,28,29]{d.values[k]=std.u64.MAX}
     d.values[31]=std.u64.MAX
     let chips=entries("/sys/class/hwmon")
-    // Read AMD clocks and temperature immediately after GPU utilisation.
-    for i in 0..chips.len(){
-        if attribute("/sys/class/hwmon/${chips[i]}/name")=="amdgpu"{
-            let tmp=chips[0].clone()
-            let first=chips[i].clone()
-            chips[i]=move tmp;chips[0]=move first;break
-        }
-    }
-    let first_gpu=true
     for name in chips{
         let root="/sys/class/hwmon/$name"
         let chip=attribute("$root/name")
-        let gpu=first_gpu&&chip=="amdgpu"
+        let gpu=chip=="amdgpu"||chip=="i915"||chip=="xe"||chip=="nouveau"||chip=="nvidia"
+        let board=Gpu{}
         if chip.is_empty()||attribute("$root/device/power/runtime_status")=="suspended"{continue}
+        let files=entries(root)
         if gpu{
-            first_gpu=false
-            for key in ["power1_average","fan1_input","freq1_input","freq2_input"]{
+            board.key=pci_slot("$root/device")
+            if board.key.is_empty(){
+                for card in entries("$root/device/drm"){if drm_card(card){board.key=card.clone();break}}
+            }
+            for key in ["power1_average","freq1_input","freq2_input"]{
                 let v=attr("$root/$key")
                 if v==std.u64.MAX&&key=="power1_average"{v=attr("$root/power1_input")}
                 if v==std.u64.MAX{continue}
-                if key=="fan1_input"{d.pages[2].push("Fan   $v RPM")}
-                else if key=="power1_average"{d.pages[2].push("Power   ${v/1000000} W")}
-                else{let label=if key=="freq1_input"{"Core"}else{"Memory"};d.pages[2].push("$label clock   ${v/1000000} MHz")}
+                if key=="power1_average"{
+                    let value=if v%1000000==0{"${v/1000000} W"}else{watts(v/1000)}
+                    board.lines.push("Power   $value")
+                }else{let label=if key=="freq1_input"{"Core"}else{"Memory"};board.lines.push("$label clock   ${v/1000000} MHz")}
             }
         }
+        let source=if gpu&&!board.key.is_empty(){"$chip · ${board.key}"}else{"$chip · $name"}
         let cpu_sensor=chip=="k10temp"||chip=="coretemp"||chip=="zenpower"||chip=="cpu_thermal"
-        let files=entries(root)
         if cpu_sensor||chip=="fam15h_power"{
             for key in ["power1_average","power1_input"]{
                 if !files.contains(key){continue}
@@ -347,7 +346,15 @@ fn sensors(mut d:Metrics,details:bool) needs {std.sys.Fs,Kernel}{
             }
         }
         for key in files{
-            if !key.starts_with("temp")||!key.ends_with("_input")||d.pages[5].len()>=64{continue}
+            if !key.ends_with("_input"){continue}
+            if !key.starts_with("temp"){
+                if !details&&(!gpu||!key.starts_with("fan")){continue}
+                let value=auxiliary(root,key)
+                if value.is_empty(){continue}
+                if gpu&&key.starts_with("fan")&&board.lines.len()<64{board.lines.push(value.clone())}
+                if details&&d.pages[5].len()<512{d.pages[5].push("$source  $value")}
+                continue
+            }
             let base=key.split("_")[0].clone()
             // Only the Sensors tab consumes auxiliary temperatures with
             // no threshold. Always check for new limits and CPU/GPU data.
@@ -361,8 +368,11 @@ fn sensors(mut d:Metrics,details:bool) needs {std.sys.Fs,Kernel}{
                 if d.values[6]==std.u64.MAX||c>d.values[6]{d.values[6]=c}
             }
             if gpu{
-                if base=="temp1"||label=="edge"{d.values[16]=c}
-                d.pages[2].push("$label   $c C")
+                if base=="temp1"||label=="edge"{
+                    board.temp=c
+                    if d.values[16]>250||c>d.values[16]{d.values[16]=c}
+                }
+                board.lines.push("$label   $c C")
             }
             let max=if files.contains("${base}_max"){attr("$root/${base}_max")}else{std.u64.MAX}
             let crit=if files.contains("${base}_crit"){attr("$root/${base}_crit")}else{std.u64.MAX}
@@ -377,26 +387,28 @@ fn sensors(mut d:Metrics,details:bool) needs {std.sys.Fs,Kernel}{
                     d.alarm="$chip $label $c C ≥ ${d.values[29]} C"
                 }
             }
-            d.pages[5].push("$chip  $label   $c C")
+            if cpu_sensor&&details&&d.core_temps.len()<512{
+                d.core_temps.push("$chip · $name   $label   $c C")
+            }
+            if d.pages[5].len()<512{d.pages[5].push("$source  $label   $c C")}
         }
+        if gpu{d.chips.push(move board)}
     }
 }
-fn graphics(mut d:Metrics) needs {std.sys.Fs,Kernel}{
-    for card in entries("/sys/class/drm"){
-        if !card.starts_with("card")||number(card[4..card.len()])==std.u64.MAX{continue}
-        let path="/sys/class/drm/$card/device"
-        if attribute("$path/vendor")!="0x1002"||attribute("$path/power/runtime_status")=="suspended"{continue}
-        let n=attr("$path/gpu_busy_percent")
-        if n<=100{d.values[2]=n}
-        d.pages[2].push("AMD GPU   $card")
-        d.pages[2].push("Activity   ${pct(n)}")
-        let used=attr("$path/mem_info_vram_used");let total=attr("$path/mem_info_vram_total")
-        if total!=std.u64.MAX&&used<=total{d.pages[2].push("VRAM   ${size(used/1024)} / ${size(total/1024)}")}
-        return
-    }
-    d.pages[2].push("No active AMD GPU available")
+fn auxiliary(root:str,key:str)->str needs {Kernel}{
+    let base=key.split("_")[0].clone()
+    let fan=base.starts_with("fan")
+    let voltage=base.starts_with("in")
+    if !fan&&!voltage&&!base.starts_with("power"){return ""}
+    let n=attr("$root/$key")
+    if n==std.u64.MAX{return ""}
+    let label=attribute("$root/${base}_label")
+    if label.is_empty(){label=base.clone()}
+    if fan{return "$label   $n RPM"}
+    if voltage{return "$label   $n mV"}
+    "$label   ${watts(n/1000)}"
 }
-fn collect_metrics(mut c:Counters,stamp:u64)->Metrics needs {Kernel,std.sys.Fs}{
+fn collect_metrics(mut c:Counters,stamp:u64)->Metrics needs {Nv,Kernel,std.sys.Fs}{
     let d=empty_metrics()
     let uptime=file("/proc/uptime").split(".")
     d.values[7]=if uptime.len()>1{number(uptime[0])}else{stamp/1000}
@@ -416,7 +428,6 @@ fn collect_metrics(mut c:Counters,stamp:u64)->Metrics needs {Kernel,std.sys.Fs}{
         capacity(mut c.cache);c.mounts=stamp+30000
     }
     if stamp>=c.charge{battery(mut c.cache);c.charge=stamp+5000}
-    graphics(mut d)
     if stamp>=c.thermal{
         sensors(mut c.cache,c.details)
         let package_power=cpu_power(mut c,stamp)
@@ -427,7 +438,9 @@ fn collect_metrics(mut c:Counters,stamp:u64)->Metrics needs {Kernel,std.sys.Fs}{
     for k in [3u64,6,16,20,21,22,25,26,28,29]{d.values[k]=c.cache.values[k]}
     d.mount=c.cache.mount.clone();d.alarm=c.cache.alarm.clone()
     d.sensor=c.cache.sensor.clone();d.battery=c.cache.battery.clone()
-    for k in [2u64,3,5]{for line in c.cache.pages[k]{d.pages[k].push(line.clone())}}
+    d.core_temps=c.cache.core_temps.clone()
+    graphics(mut d,mut c,stamp)
+    for k in [3u64,5]{for line in c.cache.pages[k]{d.pages[k].push(line.clone())}}
     if !d.battery.is_empty(){d.pages[5].push(d.battery.clone())}
     if d.values[6]!=std.u64.MAX{d.pages[0].push("Temperature   ${d.values[6]} C")}
     d

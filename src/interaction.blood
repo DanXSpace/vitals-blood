@@ -149,7 +149,7 @@ fn handle(ctx:Live,mut s:App,event:u64)->bool needs {Desktop,Kernel,std.sys.Fs,s
         return true
     }
     if s.page>=2 {
-        if (s.page==2||s.page==3)&&(e==110||e==98){
+        if (s.page==2||s.page==3||gpu_page(s))&&(e==110||e==98){
             cycle_device(ctx,mut s,e==110);return true
         }
         if down{s.scroll+=step}

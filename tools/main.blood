@@ -135,12 +135,14 @@ pub fn main() fails {std.sys.IoError}{
 
 fn metrics(dir:str) needs {std.sys.Process,std.sys.Stdio,std.sys.Fs} fails {std.sys.IoError}{
     prepare(dir)
+    let _=run("tests/nvml",["blood","build","mock","--emit","cdylib","-o","$dir/nvml.so"])
+    patch("$dir/nvidia.blood","libnvidia-ml.so.1","../nvml.so")?
     let _=run(".",["cp","tests/metrics_driver.blood","$dir/main.blood"])
-    for name in ["proc","sys"]{patch("$dir/metrics.blood","\"/$name/","\"./$name/")?}
+    for name in ["proc","sys"]{patch("$dir/graphics.blood","\"/$name/","\"./$name/")?;patch("$dir/metrics.blood","\"/$name/","\"./$name/")?}
     patch("$dir/metrics.blood","if Kernel.capacity(terminated(path),mut buf)!=0{continue}",
         "let fields=words(file(\".$$path/stats\").trim())\nif fields.len()!=4{continue}\nbuf[2]=number(fields[0]);buf[3]=number(fields[1]);buf[4]=number(fields[2]);buf[1]=number(fields[3])")?
     probe(dir)
-    for mode in ["basic","production"]{
+    for mode in ["basic","production","hardware"]{
         std.sys.Fs.make_dir_all("$dir/$mode")?
         std.sys.write_text("$dir/$mode/.fixture","")?
         let _=run("$dir/$mode",["../probe",mode.clone()])

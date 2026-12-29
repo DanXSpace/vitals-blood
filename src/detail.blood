@@ -17,7 +17,7 @@ fn detail(mut ops:Vec<Paint>,ctx:Live,mut s:App,y:u64) needs {Desktop} {
     let chars=(w-30)/9
     let top=y
     let graph_height=lo(165,sub(s.h,y+185))
-    if s.page==2||s.page==3{top=device_panel(mut ops,ctx,mut s,y)}else if k<5 {
+    if s.page==2||s.page==3||(k==2&&!ctx.data.gpus.is_empty()){top=device_panel(mut ops,ctx,mut s,y)}else if k<5 {
         button(mut ops,ctx,mut s,14,y,7,"< Back",27)
         text(mut ops,ctx,85,y,14,k+2,title(k))
         let at=recent(ctx,k,s.cursor)
@@ -39,11 +39,22 @@ fn detail(mut ops:Vec<Paint>,ctx:Live,mut s:App,y:u64) needs {Desktop} {
         }
     }
     let lines=Vec.new<str>()
-    for j in 0..512 {
-        let line=info(ctx,k,j)
-        if line.is_empty(){break}
-        if k==0||k==2||k==5{line=temperature_line(line,s.config.unit)}
-        put_lines(mut lines,line,chars)
+    if k==2&&!ctx.data.gpus.is_empty(){
+        for g in ctx.data.gpus{
+            if g.key!=s.gpu_key{continue}
+            if g.key==ctx.pci_key&&!ctx.pci_text.is_empty(){put_lines(mut lines,ctx.pci_text,chars)}
+            for line in g.lines{put_lines(mut lines,temperature_line(line,s.config.unit),chars)}
+        }
+    }else{
+        for j in 0..512 {
+            let line=info(ctx,k,j)
+            if line.is_empty(){break}
+            if k==0||k==2||k==5{line=temperature_line(line,s.config.unit)}
+            put_lines(mut lines,line,chars)
+        }
+    }
+    if k==0{
+        for line in ctx.data.core_temps{put_lines(mut lines,temperature_line(line,s.config.unit),chars)}
     }
     let cores_begin=lines.len()
     if k==0 && metric(ctx,17)!=std.u64.MAX {
@@ -143,7 +154,7 @@ fn inspect(mut ops:Vec<Paint>,ctx:Live,mut s:App) needs {Desktop}{
             let color=2+j
             let title=if j==0{"CPU · 60s"}else{"Memory · 60s"}
             text(mut ops,ctx,x,y,12,color,title)
-            let _=trend_plot(mut ops,ctx,s.traces[slot].trend,live.dot.at,2000,60,j==1,x,y+9,width,height,color)
+            let _=trend_plot(mut ops,ctx,s.traces[slot].trend,live.dot.at,2000,60,j==1,x,y+9,width,height,color,false)
         }
         y+=height+35
     }
