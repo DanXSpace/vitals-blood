@@ -394,6 +394,32 @@ with TemporaryDirectory() as prod_dir:
     psample(39000)
     assert pget(2) == other_gpu
 
+    other_card = "card1" if first_card == "card0" else "card0"
+    busy = Path(f"sys/class/drm/{other_card}/device/gpu_busy_percent")
+    busy.chmod(0)
+    psample(40000)
+    assert pget(2) == NA
+    busy.chmod(0o644)
+    psample(41000)
+    assert pget(2) == other_gpu
+
+    fds_before_churn = len(os.listdir("/proc/self/fd"))
+    data("sys/block/sdb/diskseq", 9)
+    data("proc/diskstats", "8 16 sdb 10 0 100 0 10 0 100 0 0 0 0 0 0 0 0 0 0")
+    psample(42000)
+    data("proc/diskstats", "")
+    shutil.rmtree("sys/block/sdb")
+    psample(43000)
+    assert len(os.listdir("/proc/self/fd")) <= fds_before_churn
+
+    data("sys/block/sda/diskseq", 123)
+    huge = "\n".join(f"7 {i} loop{i} 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0" for i in range(85000))
+    data("proc/diskstats", huge + "\n8 0 sda 10 0 100 0 10 0 100 0 0 0 0 0 0 0 0 0 0")
+    psample(44000, 1)
+    data("proc/diskstats", huge + "\n8 0 sda 10 0 102 0 10 0 100 0 0 0 0 0 0 0 0 0 0")
+    psample(45000)
+    assert pget(23) == 1024
+
     pm.metrics_shutdown()
     assert len(os.listdir("/proc/self/fd")) <= fd_before
     print("PASS production metric caches, recovery, scaling and shutdown")

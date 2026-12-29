@@ -397,6 +397,7 @@ static void users(Row *rows, unsigned n) {
       continue;
     }
     snprintf(p->user, sizeof p->user, "%u", p->uid);
+    int read_err = 0;
     if (have_passwd && !fp)
       fp = fopen("/etc/passwd", "re");
     if (fp) {
@@ -415,8 +416,13 @@ static void users(Row *rows, unsigned n) {
           break;
         }
       }
+      read_err = ferror(fp);
+      if (read_err) {
+        fclose(fp);
+        fp = NULL;
+      }
     }
-    if ((!have_passwd || fp) && user_filled < 64) {
+    if ((!have_passwd || (fp && !read_err)) && user_filled < 64) {
       user_cache[user_filled].uid = p->uid;
       memcpy(user_cache[user_filled++].name, p->user, sizeof p->user);
     }

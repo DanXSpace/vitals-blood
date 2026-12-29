@@ -56,7 +56,8 @@ enum {
   ICON_COUNT = 24,
   BAND_BYTES = 1024 * 1024,
   MAP_BUDGET = 4 * 1024 * 1024,
-  RSS_CAP_KIB = 22016
+  RSS_CAP_KIB = 21504,
+  RSS_RECLAIM_KIB = 23040
 };
 typedef struct {
   char name[96];
@@ -86,7 +87,8 @@ static struct {
   ino_t font_inode;
   struct timespec mtime;
   ino_t inode;
-  U theme_check, previous_commit;
+  U theme_check, previous_commit, rss_check;
+  int held_keys;
   bool retry, typing, guard;
   struct wl_callback *ack;
   unsigned zoom, preferred_zoom;
@@ -437,6 +439,15 @@ U vt_begin(void) {
     if (current_rss_kib() >= RSS_CAP_KIB) {
       unmap_frame(&host.frames[0]);
       unmap_frame(&host.frames[1]);
+    }
+  } else if (host.frames[0].pixels || host.frames[1].pixels) {
+    U now = SDL_GetTicks();
+    if (now >= host.rss_check) {
+      host.rss_check = now + 2000;
+      if (current_rss_kib() >= RSS_RECLAIM_KIB) {
+        unmap_frame(&host.frames[0]);
+        unmap_frame(&host.frames[1]);
+      }
     }
   }
   host.sx = sx;
@@ -1127,14 +1138,24 @@ static U translate(SDL_Event e) {
   case SDL_EVENT_WINDOW_HIDDEN:
   case SDL_EVENT_WINDOW_MINIMIZED:
   case SDL_EVENT_WINDOW_OCCLUDED:
+    host.held_keys = 0;
     return 5;
+  case SDL_EVENT_WINDOW_FOCUS_LOST:
+    host.held_keys = 0;
+    break;
   case SDL_EVENT_WINDOW_SHOWN:
   case SDL_EVENT_WINDOW_EXPOSED:
   case SDL_EVENT_WINDOW_RESTORED:
   case SDL_EVENT_WINDOW_FOCUS_GAINED:
     return 6;
   case SDL_EVENT_KEY_DOWN:
+    if (!e.key.repeat)
+      host.held_keys++;
     return key(e.key);
+  case SDL_EVENT_KEY_UP:
+    if (host.held_keys > 0)
+      host.held_keys--;
+    break;
   case SDL_EVENT_TEXT_INPUT:
     if (host.typing && e.text.text) {
       SDL_strlcpy(host.input, e.text.text, sizeof host.input);
@@ -1190,6 +1211,8 @@ U vt_event(U timeout_ms) {
       fds[0].events |= POLLOUT;
     }
     U next = deadline < host.theme_check ? deadline : host.theme_check;
+    if (host.held_keys > 0 && next > now + 16)
+      next = now + 16;
     nfds_t nfds = fds[1].fd >= 0 ? 2 : 1;
     int res = poll(fds, nfds, (int)(next - now));
     if (res < 0 && errno != EINTR)
