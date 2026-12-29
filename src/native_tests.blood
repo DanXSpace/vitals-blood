@@ -1,7 +1,7 @@
 namespace vitals
 
 fn test_point(t:u64)->Point{
-    Point{at:t,values:[t],mount:"/$t",alarm:"sensor $t",sensor:"device"}
+    Point{at:t,values:series(Vec.filled<u64>(32,t)),mount:"/$t",alarm:"sensor $t",sensor:"device"}
 }
 test "history retains each sample with matching evidence through wraparound"{
     let live=Live{period:250}
@@ -143,4 +143,26 @@ test "the matched monospace face survives scale changes and is released on reloa
             assert ctx.face==0&&ctx.fonts.is_empty()
         }
     }
+}
+
+test "startup reclaim skips private, swapped and incomplete page records"{
+    let pages=Vec.filled<u8>(16,0)
+    assert !file_pages(pages)
+    pages[7]=0xa0
+    assert file_pages(pages)
+    assert !file_pages(pages[0..15])
+    pages[15]=0x80
+    assert !file_pages(pages)
+    pages[15]=0x40
+    assert !file_pages(pages)
+    pages[15]=0xa1
+    assert file_pages(pages)
+}
+test "history keeps plotted metrics and pressure evidence at full precision"{
+    let values=Vec.filled<u64>(32,std.u64.MAX)
+    for k in 0..32{values[k]=std.u64.MAX-k}
+    let ctx=Live{}
+    append_point(mut ctx,Point{at:1,values:series(values),mount:"/",alarm:"",sensor:""})
+    for k in [0u64,1,2,3,4,5,8,9,10,21,26,27]{assert sample(ctx,0,k)==values[k]}
+    assert sample(ctx,0,99)==1
 }

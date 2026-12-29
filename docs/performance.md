@@ -1,6 +1,32 @@
 # Blood performance measurements
 
-## Lower memory use and comparison with btop
+## Current build compared with btop
+
+In the [three-minute comparison](results/compact/btop.jsonl), Vitals ended at 9,644 KiB RSS and default btop at 12,496 KiB. Vitals used **22.8% less resident memory** in this test. At default settings btop used less CPU. Foot's costs are excluded from the btop figures.
+
+| Application | Ending RSS | Kernel high-water mark | CPU, one logical core |
+|---|---:|---:|---:|
+| Vitals | 9.42 MiB | 10.81 MiB | 0.386% |
+| btop, default 2 s | 12.20 MiB | 12.20 MiB | 0.285% |
+| btop, 1 s | 12.17 MiB | 12.17 MiB | 0.562% |
+
+Process RSS includes shared mappings. [Separate smaps_rollup snapshots](results/compact/anonymous.log) about 134 seconds into each window showed 2,948 KiB private dirty memory for Vitals versus 1,916 KiB for default btop. Neither had swapped pages. The measured RSS advantage does not establish a system-wide RAM saving of that size. Linux can keep file pages in cache, and other processes can use them. Wayland buffer storage can also outlive a mapping.
+
+Vitals now asks Linux to release clean, file-backed system library pages after desktop initialization, font matching and the first successful paint. The loader retains the mappings, so later interactions can fault pages back in. This happens only during startup. The [Linux implementation](../src/startup.blood) skips writable segments, private copies, swapped pages and segments where it cannot verify page state. If the kernel restricts access to the process's own pagemap, the library optimization is skipped. The [sampler](../src/sampler.blood) now stores the twelve chart and alert values inline at full precision, retaining evidence labels and keeping current details in the live metrics.
+
+### Checks on the current binary
+
+- [Five one-minute desktop samples](results/compact/idle.jsonl) averaged 0.447% of one logical CPU, with a maximum of 0.452% and peak RSS of 11,400 KiB.
+- [Full 4K history](results/compact/memory.jsonl) peaked at 10,884 KiB (10.63 MiB) over 16 minutes at 250 ms, with no storage writes. This private Sway run used a different font and no Hyprland attribution.
+- [Native Hyprland](results/compact/native.jsonl) peaked at 12,180 KiB (11.89 MiB) through a workspace move from 1261 × 1390 to 2536 × 1390. CPU was 0.397% visible and 0.038% hidden.
+- [Scrolling](results/compact/presentation.log) reached 299–300 FPS, and [resizing](results/compact/resize.log) reached 298 FPS. Three cold starts took 51.917–55.928 ms. The private cold probe uses library copies outside the system library paths, so it skips the page advice for those copies.
+- [All 18 unit tests and integration checks](results/compact/test.log), [scale and theme checks](results/compact/smoke.log), [syscall tracing](results/compact/privacy.log), [500 children and 100 window cycles](results/compact/churn.jsonl) and [both local Arch packages](results/compact/package.log) passed. The 92-minute run lower on this page belongs to an earlier binary.
+
+The 842,200-byte stripped executable has SHA-256 `c806f80ae653591234c352cb109354eb7356a4d2da8659d21cd477a86c872753`. Run `build/tools btop 180` with btop 1.4.8 and Foot 1.28.0. The driver uses three consecutive 1024 × 720 private Sway windows, each with a three-second warm-up, a fresh configuration and 180 seconds of measurement. Vitals uses one-second resource updates and two-second process scans. The 4K and desktop tests overlapped part of the comparison. The hardware, compiler and other commands are in the reproduction section below. This build used three presentation pairs.
+
+## Previous build at cf362ce
+
+### Lower memory use and comparison with btop
 
 This build keeps the selected font face and releases the index of installed fonts once matching finishes. It uses Fontconfig 2.17 or newer. Changing the configured font reloads the face. A live test changed JetBrains Mono to Adwaita Mono without restarting. The renderer now maps 512 KiB of scanlines at a time, plus page alignment. These are process RSS measurements including shared mappings. Wayland backing files and compositor memory are discussed below.
 

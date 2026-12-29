@@ -1,0 +1,8 @@
+PASS dark
+PASS light
+PASS fractional
+PASS hidpi
+{"sha256":"c806f80ae653591234c352cb109354eb7356a4d2da8659d21cd477a86c872753","seconds":5,"pid":711504}
+{"elapsed":0.0,"rss_kib":8308,"high_water_kib":11092,"write_bytes":0,"fds":725}
+{"elapsed":5.0,"rss_kib":9372,"high_water_kib":11092,"write_bytes":0,"fds":713}
+{"completed":true,"cycles":1,"peak_rss_kib":9372,"write_bytes":0,"rss_change_after_warmup_kib":0,"fd_range":[713,725]}

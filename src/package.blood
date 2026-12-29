@@ -4,7 +4,7 @@ Package {
     toolchain: "0.0.25"
     entry: "vitals.main"
     ffi: .Some { value: Ffi {
-        symbols: ["SDL_*","wl_*","cairo_*","pow","FcInitLoadConfigAndFonts","FcConfigDestroy","FcNameParse","FcPatternDestroy","FcConfigSubstitute","FcConfigSetDefaultSubstitute","FcFontMatch","vitals_*","dlsym","memcpy","memcmp","strcmp","strlen","strnlen","memfd_create","ftruncate","mmap","munmap","clock_gettime","eventfd","poll","read","write","close","getuid","getpid","stat","statvfs","pidfd_open","pidfd_send_signal","readlink","socket","connect","send","recv","setsockopt","getsockopt","usleep","gettid","getrlimit","fcntl","getdents64","sysconf","open","pread","json_*","getpwuid_r"]
+        symbols: ["SDL_*","wl_*","cairo_*","pow","FcInitLoadConfigAndFonts","FcConfigDestroy","FcNameParse","FcPatternDestroy","FcConfigSubstitute","FcConfigSetDefaultSubstitute","FcFontMatch","vitals_*","dlsym","memcpy","memcmp","strcmp","strlen","strnlen","memfd_create","ftruncate","dl_iterate_phdr","malloc_trim","madvise","mmap","munmap","clock_gettime","eventfd","poll","read","write","close","getuid","getpid","stat","statvfs","pidfd_open","pidfd_send_signal","readlink","socket","connect","send","recv","setsockopt","getsockopt","usleep","gettid","getrlimit","fcntl","getdents64","sysconf","open","pread","json_*","getpwuid_r"]
         linux: Link { libs: ["SDL3","cairo","wayland-client","dl","fontconfig","json-c","m"] }
     } }
 }

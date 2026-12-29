@@ -1,0 +1,61 @@
+namespace vitals
+extern service Startup {
+    fn each_image(func:std.ffi.CFn<fn(u64,u64,u64)->i32>,data:u64)->i32="dl_iterate_phdr"
+    @c_symbol("vitals_trim")
+    fn image_callback()->std.ffi.CFn<fn(u64,u64,u64)->i32>
+    fn trim_heap(pad:u64)->i32="malloc_trim"
+    fn advise(addr:u64,size:u64,kind:i32)->i32="madvise"
+}
+
+// Linux x86-64. After desktop setup, font matching and first paint, return cold library
+// pages once per phase. The loader keeps the mappings and the kernel can
+// fault them back from their files. Never do this in the sampling loop.
+fn release_startup_pages() needs {Kernel,Startup}{
+    let fd=Kernel.open(terminated("/proc/self/pagemap"),0x80000)
+    if fd>=0{
+        let _=Startup.each_image(Startup.image_callback(),fd.to_u64())
+        close_fd(fd)
+    }
+    let _=Startup.trim_heap(0)
+}
+
+// Pagemap bits 63..61 are present, swapped, file/shared. A private copy
+// (including a relocation or breakpoint) must never be discarded.
+fn file_pages(entries:[u8])->bool{
+    if entries.len()==0||entries.len()%8!=0{return false}
+    let present=false
+    for i in 0..entries.len()/8{
+        let bits=entries[i*8+7]>>5
+        if bits==5{present=true}else if bits!=0{return false}
+    }
+    present
+}
+
+@c_fn("vitals_trim")
+pub fn trim_image(info:u64,size:u64,fd:u64)->i32{
+    provide {Kernel,Wayland,Ipc,Startup}{
+        // dl_iterate_phdr keeps each image loaded during its callback.
+        // dl_phdr_info begins with base, name, phdr and a 16-bit count.
+        if size<32{return 0}
+        let v=Vec.filled<u64>(4,0)
+        let _=Wayland.copy(mut v,info,32)
+        let path=c_text(v[1],512)
+        if !path.starts_with("/usr/lib/")&&!path.starts_with("/lib/"){return 0}
+        let p=Vec.filled<u64>(7,0)
+        for i in 0..(v[3]%65536){
+            let _=Wayland.copy(mut p,v[2]+i*56,56)
+            // Elf64_Phdr. Only aligned read-only PT_LOAD segments backed
+            // entirely by the file, excluding writable data and RELRO.
+            let flags=p[0]/4294967296
+            if p[0]%4294967296!=1||(flags!=4&&flags!=5)||p[5]!=p[4]{continue}
+            let addr=v[0]+p[2]
+            if addr%4096!=0||p[4]==0||p[4]>16777216{continue}
+            let bytes=((p[4]+4095)/4096)*8
+            let entries=Vec.filled<u8>(bytes,0)
+            if Kernel.pread(fd.to_i32(),mut entries,bytes,(addr/4096*8).to_i64())!=bytes.to_i64(){continue}
+            // MADV_DONTNEED is best effort. A rejected hint leaves the mapping intact.
+            if file_pages(entries){let _=Startup.advise(addr,p[4],4)}
+        }
+        0
+    }
+}

@@ -1,0 +1,4 @@
+{"sha256":"c806f80ae653591234c352cb109354eb7356a4d2da8659d21cd477a86c872753","seconds":8,"pid":711667}
+{"elapsed":0.0,"rss_kib":8332,"high_water_kib":10840,"write_bytes":0,"fds":715}
+{"elapsed":8.0,"rss_kib":9416,"high_water_kib":10840,"write_bytes":0,"fds":704}
+{"completed":true,"cycles":1,"peak_rss_kib":9416,"write_bytes":0,"rss_change_after_warmup_kib":0,"fd_range":[704,715]}

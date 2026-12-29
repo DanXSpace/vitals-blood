@@ -44,7 +44,7 @@ fn observation(t:u64,trace:Vec<str>)->Point needs {std.sys.Env}{
         let w=trace[t+1].split(",")
         stamp=number(w[1]);v[0]=number(w[2]);v[8]=number(w[3]);v[9]=number(w[4]);v[10]=number(w[5]);v[27]=number(w[6])
     }
-    Point{at:stamp,values:move v,mount:if alert.is_empty(){""}else if t<20||alert=="escalate"{"/data"}else{"/home"},
+    Point{at:stamp,values:series(v),mount:if alert.is_empty(){""}else if t<20||alert=="escalate"{"/data"}else{"/home"},
         sensor:if t<10{"10/1"}else{"11/1"},alarm:"k10temp Tctl   ${96+t} C / 95 C"}
 }
 fn fixture() needs {Desktop,Kernel,Ipc,std.sys.Fs,std.sys.Env,std.sys.Stdio} fails {std.sys.IoError}{
