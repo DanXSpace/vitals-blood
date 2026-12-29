@@ -29,6 +29,7 @@ extern service Desktop {
     fn stop_input(window:u64)->bool="SDL_StopTextInput"
     fn input_active(window:u64)->bool="SDL_TextInputActive"
     fn as_float(@ptr mut dst:[f32],@ptr src:[u64],bytes:u64)->u64="memcpy"
+    fn offset(image:u64,x:f64,y:f64)="cairo_surface_set_device_offset"
     fn surface(addr:u64,format:i32,width:i32,height:i32,stride:i32)->u64="cairo_image_surface_create_for_data"
     fn release(surface:u64)="cairo_surface_destroy"
     fn context(surface:u64)->u64="cairo_create"
@@ -59,7 +60,11 @@ fn ink(ctx:Live,c:u64,opacity:f64) needs {Desktop}{
 }
 fn paint_text(ctx:Live,x:u64,y:u64,n:u64,c:u64,s:str) needs {Desktop}{
     ink(ctx,c,1.0)
-    Desktop.move_to(ctx.cr,x.to_f64(),y.to_f64())
+    // Round in device coordinates so hinting is identical on both sides
+    // of a band boundary at fractional scale.
+    let dx=(x.to_f64()*ctx.scale_x+0.5).to_u64()
+    let dy=(y.to_f64()*ctx.scale_y+0.5).to_u64()
+    Desktop.move_to(ctx.cr,dx.to_f64()/ctx.scale_x,dy.to_f64()/ctx.scale_y)
     if n<ctx.fonts.len()&&ctx.fonts[n]!=0{Desktop.use_font(ctx.cr,ctx.fonts[n])}else{Desktop.font_size(ctx.cr,n.to_f64())}
     Desktop.text(ctx.cr,terminated(s))
 }

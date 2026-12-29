@@ -39,27 +39,43 @@ fn eligible(p:Process,uid:u64,pid:u64)->u64{
     for protected in ["hyprland", "systemd", "systemd-logind", "dbus-daemon", "dbus-broker", "dbus-broker-lau", "hyprlock", "hypridle", "swaylock", "wayland", "gnome-shell", "kwin_wayland", "sway", "uwsm", "login", "greetd", "ssh-agent", "xwayland", "polkitd", "seatd", "xdg-desktop-por", "xdg-document-po", "pipewire", "wireplumber", "omarchy-shell", "quickshell", "start-hyprland", "gnome-keyring-d", "pipewire-pulse", "omarchy-hyprlan", "flatpak-session", "systemd-oomd", "systemd-resolve", "dbus-launch", "gcr-ssh-agent", "xdg-permission-"]{if name==protected{return mask}}
     mask+6+if p.state==84{16}else{8}
 }
-fn parse_stat(pid:u64,data:str)->Option<Process>{
+// Parse counters directly in the reusable pread buffer. Only the command
+// name survives the scan, and a task name need not be valid UTF-8.
+fn decimal_field(data:[u8],start:u64,end:u64)->u64{
+    let i=start
+    while i<end&&(data[i]==32||data[i]==9){i+=1}
+    let first=i
+    let n:u64=0
+    while i<end&&data[i]>=48&&data[i]<=57{
+        let digit=data[i].to_u64()-48
+        if n>(std.u64.MAX-digit)/10{return std.u64.MAX}
+        n=n*10+digit;i+=1
+    }
+    if i==first{return std.u64.MAX}
+    while i<end&&(data[i]==32||data[i]==9){i+=1}
+    if i==end{n}else{std.u64.MAX}
+}
+fn parse_stat(pid:u64,data:[u8])->Option<Process>{
     let start:u64=0;let end:u64=0
     for i in 0..lo(96,data.len()){
-        if data.byte(i)==40&&start==0{start=i+1}
-        if data.byte(i)==41{end=i}
+        if data[i]==40&&start==0{start=i+1}
+        if data[i]==41{end=i}
     }
-    if start==0||end<start||end+2>=data.len()||number(data[0..start-1].trim())!=pid{return .None}
+    if start==0||end<start||end+2>=data.len()||decimal_field(data,0,start-1)!=pid{return .None}
     let at=end+4
     let parent:u64=0;let ticks:u64=0;let born:u64=0;let pages:u64=0;let flags:u64=0
     for field_no in 4..25{
-        if at<data.len()&&data.byte(at)==45{at+=1}
+        if at<data.len()&&data[at]==45{at+=1}
         let first=at
         let value:u64=0
         while at<data.len(){
-            let b=data.byte(at)
+            let b=data[at]
             if b<48||b>57{break}
             if value>(std.u64.MAX-9)/10{return .None}
             value=value*10+(b.to_u64()-48)
             at+=1
         }
-        if first==at||at>=data.len()||data.byte(at)!=32{return .None}
+        if first==at||at>=data.len()||data[at]!=32{return .None}
         at+=1
         if field_no==4{parent=value}
         if field_no==9{flags=value}
@@ -71,7 +87,7 @@ fn parse_stat(pid:u64,data:str)->Option<Process>{
         if field_no==24{pages=value}
     }
     if pages>std.u64.MAX/4{return .None}
-    .Some(Process{pid,start:born,parent,state:data.byte(end+2).to_u64(),name:data[start..end].clone(),ticks,rss:pages*4,kernel:(flags&2097152)!=0})
+    .Some(Process{pid,start:born,parent,state:data[end+2].to_u64(),name:std.text.from_utf8_slice(data[start..end]) ?? "?",ticks,rss:pages*4,kernel:(flags&2097152)!=0})
 }
 fn owner(path:str)->u64 needs {Kernel}{
     let buf=Vec.filled<u64>(20,0)
@@ -83,16 +99,25 @@ fn same_task(p:Process)->bool needs {Kernel,std.sys.Fs}{
     let .Some(live)=parse_stat(p.pid,file("$path/stat")) else{return false}
     live.start==p.start&&owner(path)==p.uid
 }
-fn byte_total(data:str)->u64{
+fn byte_total(data:[u8])->u64{
     let a=std.u64.MAX;let b=std.u64.MAX
-    for line in data.lines(){
-        if line.starts_with("read_bytes:"){a=number(line[11..line.len()].trim())}
-        if line.starts_with("write_bytes:"){b=number(line[12..line.len()].trim())}
+    let start:u64=0
+    while start<data.len(){
+        let end=start
+        while end<data.len()&&data[end]!=10{end+=1}
+        if end-start>=11&&data[start..start+11]==b"read_bytes:"{a=decimal_field(data,start+11,end)}
+        if end-start>=12&&data[start..start+12]==b"write_bytes:"{b=decimal_field(data,start+12,end)}
+        if a!=std.u64.MAX&&b!=std.u64.MAX{break}
+        start=end+1
     }
     if a>=std.u64.MAX-b{std.u64.MAX}else{a+b}
 }
+fn handle_budget()->u64 needs {Kernel}{
+    let limits=Vec.filled<u64>(2,0)
+    if Kernel.limit(7,mut limits)==0&&limits[0]>=128{lo(2048,limits[0]/4)}else{0u64}
+}
 fn scan_tasks(socket:str,mut handles:Handles,mut old:Previous,stamp:u64)->Vec<Process> needs {Kernel,std.sys.Fs,Ipc}{
-    let rows=Vec.new<Process>()
+    let rows=Vec.with_capacity<Process>(old.rows.len()+32)
     let index=Map.new<u64,u64>()
     let users=Map.new<u64,str>()
     for line in file("/etc/passwd").lines(){
@@ -103,8 +128,7 @@ fn scan_tasks(socket:str,mut handles:Handles,mut old:Previous,stamp:u64)->Vec<Pr
     let elapsed=sub(stamp,old.time)
     let uid=Kernel.uid().to_u64()
     let own_pid=Kernel.pid().to_u64()
-    let limits=Vec.filled<u64>(2,0)
-    let budget=if Kernel.limit(7,mut limits)==0&&limits[0]>=128{lo(2048,limits[0]/4)}else{0u64}
+    let budget=handle_budget()
     let cache=Map.new<u64,Handle>()
     let buf=Vec.filled<u8>(4096,0)
     let st=Vec.filled<u64>(20,0)
@@ -113,7 +137,7 @@ fn scan_tasks(socket:str,mut handles:Handles,mut old:Previous,stamp:u64)->Vec<Pr
         if pid==0||pid>4194304{continue}
         let h=handles.by_pid.remove(pid) ?? Handle{}
         let stat=read_counter(mut h.stat,id,"stat",mut buf)
-        let .Some(p)=parse_stat(pid,stat) else{retire(h);continue}
+        let .Some(p)=parse_stat(pid,buf[0..stat]) else{retire(h);continue}
         if p.kernel&&h.kernel{p.uid=0}
         else if Kernel.stats(terminated("/proc/$id/stat"),mut st)==0{p.uid=st[3]/4294967296}
         if p.uid==std.u64.MAX{retire(h);continue}
@@ -122,7 +146,7 @@ fn scan_tasks(socket:str,mut handles:Handles,mut old:Previous,stamp:u64)->Vec<Pr
         let io=std.u64.MAX
         if p.uid!=uid||h.born!=p.start{close_fd(h.io);h.io= -1}
         h.born=p.start
-        if p.uid==uid{io=byte_total(read_counter(mut h.io,id,"io",mut buf))}
+        if p.uid==uid{let len=read_counter(mut h.io,id,"io",mut buf);io=byte_total(buf[0..len])}
         if cache.len()<budget{cache.insert(pid,h)}else{retire(h)}
         if old.rows.get_cloned(pid) is .Some(prev){
             if prev.start==p.start&&prev.uid==p.uid{
@@ -243,15 +267,15 @@ fn clear_handles(mut h:Handles) needs {Kernel}{
     for pair in h.by_pid.entries(){let (_,item)=pair;retire(item)}
     h.by_pid=Map.new<u64,Handle>()
 }
-fn read_counter(mut fd:i32,id:str,key:str,mut buf:Vec<u8>)->str needs {Kernel}{
+fn read_counter(mut fd:i32,id:str,key:str,mut buf:Vec<u8>)->u64 needs {Kernel}{
     for attempt in 0..2{
         if fd<0{fd=Kernel.open(terminated("/proc/$id/$key"),0x80000)}
-        if fd<0{return ""}
+        if fd<0{return 0}
         let cap=buf.len();let n=Kernel.pread(fd,mut buf,cap,0)
-        if n>0&&n.to_u64()<buf.len(){return std.text.from_utf8_slice(buf[0..n.to_u64()]) ?? ""}
+        if n>0&&n.to_u64()<buf.len(){return n.to_u64()}
         close_fd(fd);fd= -1
     }
-    ""
+    0
 }
 fn proportional(mut rows:Vec<Process>,uid:u64) needs {Kernel,std.sys.Fs}{
     let start=Timespec{}

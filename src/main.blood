@@ -74,6 +74,12 @@ fn session(move config:Config,window:u64,mut screen:Screen,lock:std.sync.Mutex<D
 }
 fn run()->u8 needs {std.tasks.Tasks,Desktop,Wayland,Kernel,Ipc,std.sys.Fs,std.sys.Env}{
     let cfg=preferences()
+    let control=Kernel.event(0,0x80800)
+    defer close_fd(control)
+    // Grow the descriptor table once before SDL and the worker share it.
+    // F_DUPFD_CLOEXEC is best effort. Close the duplicate immediately.
+    let budget=handle_budget()
+    if control>=0&&budget>0{close_fd(Kernel.duplicate(control,1030,(budget*2+16).to_i32()))}
     let _=Desktop.hint(c"SDL_VIDEO_DRIVER",c"wayland",2)
     let _=Desktop.hint(c"SDL_VIDEO_WAYLAND_ALLOW_LIBDECOR",c"0",2)
     let _=Desktop.hint(c"SDL_APP_ID",c"vitals-blood",2)
@@ -89,8 +95,6 @@ fn run()->u8 needs {std.tasks.Tasks,Desktop,Wayland,Kernel,Ipc,std.sys.Fs,std.sy
     if shm==0{return 1}
     let screen=Screen{display,shm,buffers:[Buffer{},Buffer{}]}
     defer release_screen(mut screen)
-    let control=Kernel.event(0,0x80800)
-    defer close_fd(control)
     let ready=Kernel.event(0,0x80800)
     defer close_fd(ready)
     if control<0||ready<0{return 2}

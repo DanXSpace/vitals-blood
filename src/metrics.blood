@@ -78,6 +78,7 @@ fn gib(kib:u64)->str{
 fn memory(mut d:Metrics,data:str){
     let free=std.u64.MAX
     for line in data.lines(){
+        if !line.starts_with("Mem")&&!line.starts_with("Swap")&&!line.starts_with("Cached:"){continue}
         let w=words(line)
         if w.len()!=3||w[2]!="kB"{continue}
         let n=number(w[1])
@@ -274,12 +275,13 @@ fn sensors(mut d:Metrics) needs {std.sys.Fs,Kernel}{
                 else{let label=if key=="freq1_input"{"Core"}else{"Memory"};d.pages[2].push("$label clock   ${v/1000000} MHz")}
             }
         }
-        for key in entries(root){
+        let files=entries(root)
+        for key in files{
             if !key.starts_with("temp")||!key.ends_with("_input")||d.pages[5].len()>=64{continue}
             let n=attr("$root/$key")
             if n>250000{continue}
             let base=key.split("_")[0].clone()
-            let label=attribute("$root/${base}_label").clone()
+            let label=if files.contains("${base}_label"){attribute("$root/${base}_label")}else{""}
             if label.is_empty(){label=base.clone()}
             let c=(n+500)/1000
             if chip=="k10temp"||chip=="coretemp"||chip=="zenpower"||chip=="cpu_thermal"{
@@ -289,8 +291,8 @@ fn sensors(mut d:Metrics) needs {std.sys.Fs,Kernel}{
                 if base=="temp1"||label=="edge"{d.values[16]=c}
                 d.pages[2].push("$label   $c C")
             }
-            let max=attr("$root/${base}_max")
-            let crit=attr("$root/${base}_crit")
+            let max=if files.contains("${base}_max"){attr("$root/${base}_max")}else{std.u64.MAX}
+            let crit=if files.contains("${base}_crit"){attr("$root/${base}_crit")}else{std.u64.MAX}
             if max==0||max>250000{max=std.u64.MAX}
             if crit==0||crit>250000{crit=std.u64.MAX}
             let level:u64=if n>=crit{2}else if n>=max{1}else{0}

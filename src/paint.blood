@@ -21,9 +21,8 @@ fn intersects(a:Bounds,b:Bounds)->bool{
     a.x<b.right&&a.right>b.x&&a.y<b.bottom&&a.bottom>b.y
 }
 // Compare with the last contents of this particular compositor buffer.
-fn raster(ctx:Live,mut b:Buffer,move ops:Vec<Paint>,zoom:u64) needs {Desktop}{
+fn damage(b:Buffer,ops:Vec<Paint>,full:bool)->Vec<Bounds>{
     let changes=Vec.new<Bounds>()
-    let full=b.prev.is_empty()||b.palette!=ctx.palette||b.zoom!=zoom
     if !full{
         // A group icon can insert one command. Match by position so
         // following rows are compared with their own previous contents.
@@ -42,16 +41,21 @@ fn raster(ctx:Live,mut b:Buffer,move ops:Vec<Paint>,zoom:u64) needs {Desktop}{
                 changes.push(bounds(old));i+=1
             }else{changes.push(bounds(fresh));j+=1}
         }
-        if changes.is_empty(){return}
-        for r in changes{Desktop.rect(ctx.cr,r.x.to_f64(),r.y.to_f64(),(r.right-r.x).to_f64(),(r.bottom-r.y).to_f64())}
+    }
+    changes
+}
+fn paint_band(ctx:Live,ops:Vec<Paint>,changes:Vec<Bounds>,full:bool,band:Bounds) needs {Desktop}{
+    if !full{
+        for r in changes{if !intersects(r,band){continue};Desktop.rect(ctx.cr,r.x.to_f64(),r.y.to_f64(),(r.right-r.x).to_f64(),(r.bottom-r.y).to_f64())}
         Desktop.antialias(ctx.cr,1)
         Desktop.clip(ctx.cr)
         Desktop.antialias(ctx.cr,0)
     }
     ink(ctx,0,1.0);Desktop.paint(ctx.cr)
     for op in ops{
+        let rect=bounds(op)
+        if !intersects(rect,band){continue}
         if !full{
-            let rect=bounds(op)
             let dirty=false
             for change in changes{if intersects(rect,change){dirty=true;break}}
             if !dirty{continue}
@@ -63,5 +67,67 @@ fn raster(ctx:Live,mut b:Buffer,move ops:Vec<Paint>,zoom:u64) needs {Desktop}{
             _=>draw_icon(ctx,op.x,op.y,op.h,op.c,op.label)
         }
     }
+}
+
+// Each mapping covers whole scanlines plus at most one page of alignment.
+// The memfd keeps the pixels after unmap, even while Wayland owns the buffer.
+fn render_pixels(mut ctx:Live,mut b:Buffer,move ops:Vec<Paint>,zoom:u64,limit:u64)->bool needs {Desktop,Wayland}{
+    let full=b.prev.is_empty()||b.palette!=ctx.palette||b.zoom!=zoom
+    let changes=damage(b,ops,full)
+    if !full&&changes.is_empty(){return true}
+    let stride=b.w*4
+    let rows=hi(1,limit/stride)
+    let sx=b.w.to_f64()/ctx.width.to_f64()
+    let sy=b.h.to_f64()/ctx.height.to_f64()
+    let y:u64=0
+    while y<b.h{
+        // Skip unchanged scanlines before and after the damaged part of
+        // each band. Keep the mapping origin aligned to a physical page.
+        let top=y
+        let end=lo(b.h,y+rows)
+        let bottom=end
+        if !full{
+            top=end
+            bottom=y
+            for r in changes{
+                let first=r.y*b.h/ctx.height
+                let last=(r.bottom*b.h+ctx.height-1)/ctx.height
+                if first>=end||last<=y{continue}
+                top=lo(top,hi(first,y))
+                bottom=hi(bottom,lo(end,last))
+            }
+        }
+        y=end
+        if bottom<=top{continue}
+        let band=Bounds{x:0,right:ctx.width+1,y:top*ctx.height/b.h,bottom:(bottom*ctx.height+b.h-1)/b.h}
+        let start=top*stride
+        let skip=start%4096
+        let size=(bottom-top)*stride+skip
+        let addr=Wayland.map(0,size,3,32769,b.fd,(start-skip).to_i64())
+        if addr==std.u64.MAX{b.prev.clear();return false}
+        defer {let _=Wayland.unmap(addr,size)}
+        let image=Desktop.surface(addr+skip,1,b.w.to_i32(),(bottom-top).to_i32(),stride.to_i32())
+        defer Desktop.release(image)
+        Desktop.offset(image,0.0,0.0-top.to_f64())
+        let cr=Desktop.context(image)
+        defer Desktop.drop_context(cr)
+        Desktop.scale(cr,sx,sy)
+        if ctx.scale_x!=sx||ctx.scale_y!=sy{
+            free_fonts(mut ctx)
+            ctx.scale_x=sx;ctx.scale_y=sy
+            ctx.fonts=Vec.filled<u64>(22,0)
+            Desktop.font(cr,c"monospace",0,0)
+            for n in [10u64,12,13,14,15,16,18,21]{
+                Desktop.font_size(cr,n.to_f64())
+                ctx.fonts[n]=Desktop.hold_font(Desktop.scaled(cr))
+            }
+        }
+        ctx.cr=cr
+        paint_band(ctx,ops,changes,full,band)
+        ctx.cr=0
+        Desktop.flush(image)
+        if Desktop.status(cr)!=0{b.prev.clear();return false}
+    }
     b.prev=move ops;b.palette=ctx.palette.clone();b.zoom=zoom
+    true
 }

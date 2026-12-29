@@ -79,34 +79,53 @@ test "a fragmented focus event is reconciled once"{
 extern service Pixels {
     fn compare(a:u64,b:u64,n:u64)->i32="memcmp"
 }
-fn test_frame(addr:u64,mut buffer:Buffer,step:u64) needs {Desktop}{
-    let image=Desktop.surface(addr,1,320,160,1280)
-    defer Desktop.release(image)
-    let cr=Desktop.context(image)
-    defer Desktop.drop_context(cr)
-    let ctx=Live{cr,palette:[0x151719,0xffffff,0xff5577,0x5599ff]}
+fn test_frame(mut ctx:Live,mut buffer:Buffer,step:u64,limit:u64) needs {Desktop,Wayland}{
     let ops=Vec.new<Paint>()
     box(mut ops,ctx,4,4,300,120,3)
     if step%2==0{box(mut ops,ctx,10,12,30,20,2)}
     ops.push(Paint{kind:1,x:48,y:30,h:14,c:1,label:"frame $step"})
     box(mut ops,ctx,24+step,40,40,8,2)
     plot(mut ops,ctx,10,60,265,45,1,[1,step,90,25],0)
-    raster(ctx,mut buffer,move ops,100)
-    Desktop.flush(image)
-    assert Desktop.status(cr)==0
+    assert render_pixels(mut ctx,mut buffer,move ops,100,limit)
 }
-test "incremental Cairo frames match clean redraws after moves and removals"{
-    provide {Desktop,Wayland,Pixels}{
-        let size:u64=320*160*4
-        let a=Wayland.map(0,size*2,3,34,-1,0)
-        assert a!=std.u64.MAX
-        defer {let _=Wayland.unmap(a,size*2)}
-        let retained=Buffer{}
-        for step in 0..12{
-            let clean=Buffer{}
-            test_frame(a,mut retained,step)
-            test_frame(a+size,mut clean,step)
-            assert Pixels.compare(a,a+size,size)==0
+test "banded incremental Cairo frames match full redraws at native and fractional scales"{
+    provide {Desktop,Wayland,Pixels,Kernel}{
+        for width in [320u64,401]{
+            let height=width/2
+            let size=width*height*4
+            let ctx=Live{width:320,height:160,palette:[0x151719,0xffffff,0xff5577,0x5599ff]}
+            defer free_fonts(mut ctx)
+            let left=Wayland.create(c"bands",1)
+            let right=Wayland.create(c"full",1)
+            defer close_fd(left)
+            defer close_fd(right)
+            assert Wayland.resize(left,size.to_i64())==0&&Wayland.resize(right,size.to_i64())==0
+            let a=Wayland.map(0,size,1,1,left,0)
+            let b=Wayland.map(0,size,1,1,right,0)
+            assert a!=std.u64.MAX&&b!=std.u64.MAX
+            defer {let _=Wayland.unmap(a,size);let _=Wayland.unmap(b,size)}
+            let retained=Buffer{fd:left,w:width,h:height}
+            for step in 0..12{
+                let clean=Buffer{fd:right,w:width,h:height}
+                test_frame(mut ctx,mut retained,step,17*width*4)
+                test_frame(mut ctx,mut clean,step,size)
+                assert Pixels.compare(a,b,size)==0
+            }
         }
     }
+}
+
+test "default history releases expired values while retaining both endpoints"{
+    let ctx=Live{}
+    for i in 1..4001{append_point(mut ctx,test_point(i*1000))}
+    assert ctx.history.len()<=912&&ctx.count==901
+    assert sample(ctx,0,99)==4000000&&sample(ctx,900,99)==3100000
+    assert sample_label(ctx,900,20)=="/3100000"
+    assert sample(ctx,901,99)==0
+}
+test "proc counters reject malformed digits and overflowing totals"{
+    assert byte_total("read_bytes: 42\nwrite_bytes: 8KB\n")==std.u64.MAX
+    assert byte_total("write_bytes: 11\nread_bytes: 18446744073709551614\n")==std.u64.MAX
+    assert byte_total("read_bytes: 18446744073709551616\nwrite_bytes: 0\n")==std.u64.MAX
+    assert byte_total("read_bytes: 0\nwrite_bytes: 0")==0
 }

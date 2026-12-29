@@ -12,7 +12,7 @@ Vitals is a keyboard-driven system monitor built with [Blood](https://buildwithb
 
 Vitals follows your Omarchy palette and monospace font. It keeps history in memory and stops collecting when you close the window. It needs no daemon, account or upload.
 
-> **Development build** · All application source is now Blood. The [migration notes](docs/blood-migration.md) describe the native dependencies, tests and remaining release checks. The [RC6 results](docs/validation.md) describe the earlier implementation.
+> **Development build** · All application source is now Blood. See the [performance results](docs/performance.md) and [migration notes](docs/blood-migration.md) for measurements, dependencies and tests. The [RC6 results](docs/validation.md) describe the earlier implementation.
 
 ## Build and run on Omarchy
 

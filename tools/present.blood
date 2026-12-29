@@ -4,7 +4,7 @@ fn instrument(dir:str) needs {std.sys.Fs,std.sys.Process,std.sys.Stdio} fails {s
     let _=run(".",["cp","tests/presentation.blood",dir.clone()])
     patch("$dir/wayland.blood","extern service Wayland {","extern service Wayland {\n    fn store(addr:u64,@ptr data:[u64],n:u64)->u64=\"memcpy\"\n    fn store_name(addr:u64,@ptr data:[u8],n:u64)->u64=\"memcpy\"\n    @c_symbol(\"vitals_feedback\")\n    fn feedback()->std.ffi.CFn<fn(u64,u64,u32,u64,u64)->i32>")?
     patch("$dir/wayland.blood","struct Screen {","struct Screen {probe:Probe,")?
-    patch("$dir/wayland.blood","    Wayland.set(buffer,buffer)","    mark(mut screen.probe,surface,addr,width,height)\n    Wayland.set(buffer,buffer)")?
+    patch("$dir/wayland.blood","    Wayland.set(buffer,buffer)","    let addr=Wayland.map(0,width*height*4,1,1,screen.buffers[index].fd,0)\n    assert addr!=std.u64.MAX\n    mark(mut screen.probe,surface,addr,width,height)\n    let _=Wayland.unmap(addr,width*height*4)\n    Wayland.set(buffer,buffer)")?
     patch("$dir/main.blood","let e=wait_event(mut ctx,screen,ready,delay)","let probe=std.mem.replace(mut screen.probe,Probe{source:0,start:0,feedback:0})\n        let e=next_input(mut probe,mut ctx,screen,ready)\n        screen.probe=move probe")?
     patch("$dir/main.blood","let screen=Screen{display","let probe=setup(display)\n    if probe.source==0{return 77}\n    let screen=Screen{probe:move probe,display")?
     patch("$dir/main.blood","needs {std.tasks.Tasks,","needs {std.sys.Stdio,std.tasks.Tasks,")?

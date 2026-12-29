@@ -13,6 +13,7 @@ shareable extern service Kernel {
     fn uid()->u32 = "getuid"
     fn pid()->i32 = "getpid"
     fn limit(resource:i32,@ptr mut out:[u64])->i32="getrlimit"
+    fn duplicate(fd:i32,op:i32,min_fd:i32)->i32="fcntl"
     fn names(fd:i32,@ptr mut buf:[u8],size:u64)->i64="getdents64"
     fn stats(@ptr name:[u8],@ptr mut data:[u64])->i32 = "stat"
     fn capacity(@ptr name:[u8],@ptr mut data:[u64])->i32 = "statvfs"
@@ -43,17 +44,21 @@ struct Delivery {
     scan:bool=false,tasks:Vec<Process> = [],data:Metrics=Metrics{}
 }
 struct Live {
-    tasks:Vec<Process> = [],data:Metrics=Metrics{},history:Vec<Point> = [],head:u64=0,count:u64=0,
+    tasks:Vec<Process> = [],data:Metrics=Metrics{},history:Vec<Point> = [],head:u64=0,count:u64=0,capacity:u64=0,
     period:u64=1000,span:u64=900000,window:u64=0,cr:u64=0,width:u64=0,height:u64=0,
     icons:Map<str,u64> = Map.new<str,u64>(),fonts:Vec<u64> = [],scale_x:f64=0.0,scale_y:f64=0.0,input:str="",seen:bool=false,palette:Vec<u64> = []
 }
 fn append_point(mut ctx:Live,move point:Point){
+    // The worker may coalesce a deadline up to 10 ms early. Allow for
+    // that jitter and both endpoints, without keeping an hour of stale
+    // allocations at the default one-second period.
+    if ctx.capacity==0{ctx.capacity=lo(3602,ctx.span/(ctx.period-10)+2)}
     let stamp=point.at
-    if ctx.history.len()<3602{ctx.history.push(move point)}
+    if ctx.history.len()<ctx.capacity{ctx.history.push(move point)}
     else{ctx.history[ctx.head]=move point}
-    ctx.head=(ctx.head+1)%3602
-    ctx.count=lo(3602,ctx.count+1)
-    while ctx.count>0 && sub(stamp,ctx.history[(ctx.head+3602-ctx.count)%3602].at)>ctx.span{ctx.count-=1}
+    ctx.head=(ctx.head+1)%ctx.capacity
+    ctx.count=lo(ctx.capacity,ctx.count+1)
+    while ctx.count>0 && sub(stamp,ctx.history[(ctx.head+ctx.capacity-ctx.count)%ctx.capacity].at)>ctx.span{ctx.count-=1}
 }
 fn acquire(mut ctx:Live,lock:std.sync.Mutex<Delivery>)->u64{
     let pending=lock.with {mut d =>
@@ -65,14 +70,16 @@ fn acquire(mut ctx:Live,lock:std.sync.Mutex<Delivery>)->u64{
     if !pending.points.is_empty(){
         ctx.data=move pending.data
         update=hi(update,1)
-        if pending.next==0{for p in move pending.points{append_point(mut ctx,move p)}}
+        // Copy long-lived samples on the UI thread. Moving worker-owned
+        // allocations into the ring pins the sampler’s transient storage.
+        if pending.next==0{for p in pending.points{append_point(mut ctx,p.clone())}}
         else{
             for j in 0..3602{append_point(mut ctx,pending.points[(pending.next+j)%3602].clone())}
         }
     }
     update
 }
-fn back(ctx:Live,n:u64)->u64{(ctx.head+3601-n)%3602}
+fn back(ctx:Live,n:u64)->u64{(ctx.head+ctx.capacity-1-n)%ctx.capacity}
 fn sample(ctx:Live,n:u64,k:u64)->u64{
     if n>=ctx.count{return if k==99{0}else{std.u64.MAX}}
     let p=ctx.history[back(ctx,n)]

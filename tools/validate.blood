@@ -15,14 +15,15 @@ fn validate(a:Vec<str>) needs {std.sys.Process,std.sys.Stdio}{
     let header=words(extract(path,".[0]|[.sha256,.seconds,.pid]|@tsv")[0])
     let minimum:u64=if a.len()>2{5520}else{28800}
     assert header[0]==digest&&num(header[1])>=minimum
-    let lines=extract(path,".[1:][]|[.elapsed,.rss_kib,.write_bytes,.fds,.completed,.cycles,.peak_rss_kib]|@tsv")
+    let lines=extract(path,".[1:][]|[.elapsed,.rss_kib,.write_bytes,.fds,.completed,.cycles,.peak_rss_kib,(.high_water_kib // .rss_kib)]|@tsv")
     let last:f64=0.0;let peak:u64=0
     let memory=Vec.new<u64>();let fds=Vec.new<u64>()
     let hour:u64=1
     for i in 0..lines.len(){
         let v=lines[i].split("\t")
         if i+1==lines.len()&&a.len()<4{
-            assert v[4]=="true"&&num(v[5])+1==lines.len()&&num(v[6])==peak&&num(v[2])==0&&last>=decimal(header[1])
+            // Sample zero precedes the first interval. The last row is the summary.
+            assert v[4]=="true"&&num(v[5])+1==i&&num(v[6])==peak&&num(v[2])==0&&last>=decimal(header[1])
             break
         }
         let t=decimal(v[0])
@@ -32,7 +33,7 @@ fn validate(a:Vec<str>) needs {std.sys.Process,std.sys.Stdio}{
             memory.clear();fds.clear();hour+=1
         }
         peak=std.num.max(peak,num(v[1]))
-        assert peak<25600&&num(v[2])==0
+        assert peak<25600&&num(v[7])<25600&&num(v[2])==0
         memory.push(num(v[1]));fds.push(num(v[3]))
         last=t
     }

@@ -8,7 +8,8 @@ Run `blood run -- COMMAND` in this directory with Blood 0.0.25. For repeated wor
 | `test` | Run unit tests, the synthetic filesystem and input tests, process tests, a local Hyprland socket fixture and both pressure replays. Uses coreutils and util-linux including prlimit. |
 | `smoke` | Check themes, text and scaling in private Sway sessions, then run for five seconds. Requires Sway, jq, grim and ImageMagick. |
 | `privacy [seconds]` | Trace writes, file operations and network use in a private Sway session with strace. Defaults to eight seconds. |
-| `idle [seconds] [samples] [binary]` | Measure visible CPU use in a 1261 × 1390 Sway tile. The app can read the live Hyprland session. Defaults to three 20-second samples. Every sample must stay below 0.5%. |
+| `idle [seconds] [samples] [binary]` | Measure visible CPU use in a 1261 × 1390 Sway tile. The app can read the live Hyprland session. Defaults to three 20-second samples. Every sample must stay below 0.5% CPU and 25 MiB RSS including the high-water mark. |
+| `memory [seconds]` | Measure RSS and the kernel high-water mark in a 3840 × 2160 private Sway session every minute. Defaults to 960 seconds to fill and roll over 15 minutes of history at 250 ms. |
 | `endurance [seconds]` | Log RSS, descriptors and storage writes in private Sway. Defaults to eight hours. |
 | `churn` | Check 500 children and 100 visibility and resize cycles. Requires enough available descriptors for all 100 watched handles per batch. |
 | `validate LOG [CHURN [EXIT [BINARY]]]` | Verify JSONL identity, duration, shutdown and limits. Requires eight hours or 92 minutes with a separate churn log. EXIT supplies an external shutdown record for an early close. |

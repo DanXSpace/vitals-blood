@@ -60,7 +60,7 @@ fn execute(a:Vec<str>) needs {OS,std.sys.Env,std.sys.Process,std.sys.Stdio,std.s
     if a.len()>0&&a[0]=="gio"{let _=run(".",["gio","launch","/usr/share/applications/vitals-blood.desktop"]);pause(10000);return}
     if std.sys.Fs.exists("main.blood")?&&std.sys.Fs.exists("../src/package.blood")?{assert OS.cd(z(".."))==0}
     if a.is_empty()||a[0]=="help"{
-        std.sys.Stdio.eprintln("Commands: build check clean test smoke privacy idle endurance churn validate native present reference hardware pressure record package release lifecycle clean-root aur install remove")
+        std.sys.Stdio.eprintln("Commands: build check clean test smoke privacy memory idle endurance churn validate native present reference hardware pressure record package release lifecycle clean-root aur install remove")
         return
     }
     assert std.sys.Fs.exists("src/package.blood")?&&std.sys.Fs.exists("tools/package.blood")?
@@ -102,6 +102,12 @@ fn task(a:Vec<str>,tmp:str) needs {OS,std.sys.Env,std.sys.Process,std.sys.Stdio,
     if a[0]=="package"{packages(tmp)?;return}
     if a[0]=="install"||a[0]=="remove"{stage(a[1],a[0]=="remove");return}
     if a[0]=="smoke"{desktop("$tmp/layout","layout","build/vitals-blood",4,1)?;desktop("$tmp/live","endurance","build/vitals-blood",5,1)?;return}
+    if a[0]=="memory"{
+        let seconds=if a.len()>1{num(a[1])}else{960u64}
+        assert seconds>0
+        desktop(tmp,"memory","build/vitals-blood",seconds,1)?
+        return
+    }
     if a[0]=="churn"||a[0]=="idle"||a[0]=="endurance"||a[0]=="privacy"{
         let exe=if a.len()>3{a[3].clone()}else{"build/vitals-blood"}
         let seconds=if a.len()>1{num(a[1])}else if a[0]=="endurance"{28800u64}else if a[0]=="idle"{20u64}else{8u64}

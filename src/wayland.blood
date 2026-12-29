@@ -102,34 +102,10 @@ fn render(mut ctx:Live,mut app:App,mut screen:Screen) ->bool needs {Desktop,Wayl
     while index<2&&screen.buffers[index].proxy!=0&&Wayland.data(screen.buffers[index].proxy)!=0{index+=1}
     if index==2||!allocate(mut screen.buffers[index],screen.shm,width,height){return false}
     let buffer=screen.buffers[index].proxy
-    let size=width*height*4
-    let addr=Wayland.map(0,size,3,32769,screen.buffers[index].fd,0)
-    if addr==std.u64.MAX{return false}
-    defer {let _=Wayland.unmap(addr,size)}
-    let image=Desktop.surface(addr,1,pw[0],ph[0],pw[0]*4)
-    defer Desktop.release(image)
-    ctx.cr=Desktop.context(image)
-    let cr=ctx.cr
-    defer Desktop.drop_context(cr)
-    let sx=width.to_f64()/ctx.width.to_f64();let sy=height.to_f64()/ctx.height.to_f64()
-    Desktop.scale(cr,sx,sy)
-    if ctx.scale_x!=sx||ctx.scale_y!=sy{
-        free_fonts(mut ctx)
-        ctx.scale_x=sx;ctx.scale_y=sy
-        ctx.fonts=Vec.filled<u64>(22,0)
-        Desktop.font(cr,c"monospace",0,0)
-        for n in [10u64,12,13,14,15,16,18,21]{
-            Desktop.font_size(cr,n.to_f64())
-            ctx.fonts[n]=Desktop.hold_font(Desktop.scaled(cr))
-        }
-    }
     let ops=Vec.new<Paint>()
     draw(mut ops,ctx,mut app)
     cache_icons(mut ctx,ops)
-    raster(ctx,mut screen.buffers[index],move ops,zoom)
-    ctx.cr=0
-    Desktop.flush(image)
-    if Desktop.status(cr)!=0{screen.buffers[index].prev.clear();return false}
+    if !render_pixels(mut ctx,mut screen.buffers[index],move ops,zoom,2097152){return false}
     if screen.ack!=0{Wayland.release(screen.ack);screen.ack=0}
     if app.mode==.Inspect||app.mode==.Confirm{
         ctx.seen=false

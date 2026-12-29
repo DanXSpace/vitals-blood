@@ -27,7 +27,9 @@ blood run -- package
 
 The [earlier validation report](validation.md) covers the pre-port candidate. Its release results do not transfer to this build.
 
-## Local results on 2026-12-29
+## Before performance tuning on 2026-12-29
+
+For the updated build, see the [performance results](performance.md). The measurements below cover the original port.
 
 The stripped executable had SHA-256 `516667d5bcd2cdd77579889a7d7c50fe99811edcb91558403a06efe7205f09c6`. A clean build from the source archive matched it byte for byte. Both local Arch package payloads matched the staging directory.
 
@@ -36,10 +38,10 @@ The stripped executable had SHA-256 `516667d5bcd2cdd77579889a7d7c50fe99811edcb91
 - A KVM guest reported the simulated 62% discharging battery, suspended, resumed and scanned 1,074 processes. The Blood VM driver recorded all 311 samples across seven phases. Replay used the existing 311-sample trace.
 - On native Hyprland, one private cold/warm pair reached first presentation in 82.9 and 73.0 ms. Scrolling showed 300 changed frames per second. The resize probe showed 298 changed widths per second with 1,342 discarded submissions.
 
-**The performance checks are still open.** In a 1261 × 1390 headless Sway tile, successive one-minute CPU samples were 0.489%, 0.487%, 0.516%, 0.499% and 0.543% of one core. The mean was 0.507%. Two samples missed the 0.5% limit. Final RSS was 19,240 KiB and the high-water mark reached 25,656 KiB, 56 KiB above 25 MiB. The process recorded zero storage writes. Other verification jobs overlapped this run. Repeat under isolated conditions before release.
+**The original port missed two limits.** In a 1261 × 1390 headless Sway tile, successive one-minute CPU samples were 0.489%, 0.487%, 0.516%, 0.499% and 0.543% of one core. The mean was 0.507%. Two samples missed the 0.5% limit. Final RSS was 19,240 KiB and the high-water mark reached 25,656 KiB, 56 KiB above 25 MiB. The process recorded zero storage writes. Other verification jobs overlapped this run. Repeat under isolated conditions before release.
 
 ## Tooling migration checks
 
 The Blood driver built the same executable as the earlier Make target. Local verification included a clean archive rebuild, Arch package comparison, disposable installation and upgrade, fresh-root desktop launches, and a full VM recording. The new log validator accepted the historical revision 5 endurance, churn and external shutdown records with their matching executable. This checks the validator only.
 
-A short Hyprland run of the unchanged application measured 0.498% visible CPU over 15 seconds and 0.052% hidden CPU over 16 seconds. The compositor widened the tile from 1261 × 1390 to 2536 × 1390 on the hidden workspace. The memory high-water mark rose from 24,144 to 30,992 KiB, exceeding the 25 MiB limit. The native performance check correctly failed. A new full endurance qualification remains outstanding.
+A short Hyprland run of the unchanged application measured 0.498% visible CPU over 15 seconds and 0.052% hidden CPU over 16 seconds. The compositor widened the tile from 1261 × 1390 to 2536 × 1390 on the hidden workspace. The memory high-water mark rose from 24,144 to 30,992 KiB, exceeding the 25 MiB limit. The native performance check correctly failed. This build had no full endurance qualification.
