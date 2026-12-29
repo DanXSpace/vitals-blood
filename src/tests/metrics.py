@@ -447,6 +447,25 @@ with TemporaryDirectory() as prod_dir:
     psample(51000)
     assert pget(23) == 512
 
+    mem_p = Path("proc/meminfo")
+    psi_p = Path("proc/pressure/memory")
+    data(str(mem_p), "MemTotal: 10000 kB\nMemAvailable: 100 kB\nCached: 10 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB")
+    data(str(psi_p), "some avg10=20.00 avg60=0.00 avg300=0.00 total=1234")
+    psample(52000, 1)
+    assert pget(1) == 99 and pget(9) == 2000
+    mem_p.chmod(0)
+    psi_p.chmod(0)
+    psample(53000)
+    assert pget(1) == NA and pget(9) == NA
+    mem_p.unlink()
+    psi_p.unlink()
+    psample(54000)
+    assert pget(1) == NA and pget(9) == NA
+    data(str(mem_p), "MemTotal: 10000 kB\nMemAvailable: 8000 kB\nCached: 10 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB")
+    data(str(psi_p), "some avg10=0.00 avg60=0.00 avg300=0.00 total=1234")
+    psample(55000)
+    assert pget(1) == 20 and pget(9) == 0
+
     pm.metrics_shutdown()
     assert len(os.listdir("/proc/self/fd")) <= fd_before
     print("PASS production metric caches, recovery, scaling and shutdown")

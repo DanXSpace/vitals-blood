@@ -112,9 +112,7 @@ static int line(char *s, int size, const char *path) {
 static char proc_chunk[32768];
 typedef struct {
   int fd;
-  int owned;
   int eof;
-  int err;
   off_t off;
   size_t pos, len;
 } ProcReader;
@@ -151,8 +149,6 @@ static int proc_next_line(ProcReader *r, char *out, size_t cap) {
     } while (n < 0 && errno == EINTR);
     if (n <= 0) {
       r->eof = 1;
-      if (n < 0)
-        r->err = 1;
       if (!got)
         return 0;
       out[w] = 0;
@@ -163,54 +159,25 @@ static int proc_next_line(ProcReader *r, char *out, size_t cap) {
     r->len = (size_t)n;
   }
 }
+static int proc_open(ProcReader *r, const char *path) {
+  *r = (ProcReader){.fd = open(path, O_RDONLY | O_CLOEXEC)};
+  return r->fd >= 0;
+}
+static void proc_close(ProcReader *r) {
+  if (r->fd >= 0) {
+    close(r->fd);
+    r->fd = -1;
+  }
+}
 #ifndef METRICS_FIXTURE
-static ssize_t read_all_fd(int fd, char *buf, size_t cap) {
-  size_t total = 0;
-  while (total + 1 < cap) {
-    ssize_t n = pread(fd, buf + total, cap - 1 - total, (off_t)total);
-    if (n < 0) {
-      if (errno == EINTR)
-        continue;
-      return -1;
-    }
-    if (n == 0)
-      break;
-    total += (size_t)n;
-  }
-  buf[total] = 0;
-  return (ssize_t)total;
-}
-enum {
-  FD_UPTIME,
-  FD_STAT,
-  FD_LOADAVG,
-  FD_MEMINFO,
-  FD_PSI_CPU,
-  FD_PSI_MEM,
-  FD_PSI_IO,
-  FD_NET_DEV,
-  FD_DISKSTATS,
-  FD_COUNT
-};
-static int proc_fds[FD_COUNT] = {-1, -1, -1, -1, -1, -1, -1, -1, -1};
 static int net_sock = -1;
-static int cache_enabled = -1;
-static unsigned open_cached_fds, max_cached_fds;
+static int sock_allowed = -1;
 
-static void close_fd(int *fd) {
-  if (*fd >= 0) {
-    close(*fd);
-    *fd = -1;
-    if (open_cached_fds)
-      open_cached_fds--;
+static void close_net_sock(void) {
+  if (net_sock >= 0) {
+    close(net_sock);
+    net_sock = -1;
   }
-}
-static void metrics_drop_caches(void) {
-  for (unsigned j = 0; j < FD_COUNT; j++)
-    close_fd(&proc_fds[j]);
-  close_fd(&net_sock);
-  cache_enabled = 0;
-  max_cached_fds = 0;
 }
 static unsigned count_open_fds(void) {
   DIR *d = opendir("/proc/self/fd");
@@ -225,105 +192,12 @@ static unsigned count_open_fds(void) {
   return n > 0 ? n - 1 : 0;
 }
 static void cache_init(void) {
-  if (cache_enabled >= 0)
+  if (sock_allowed >= 0)
     return;
   struct rlimit rl;
   unsigned used = count_open_fds();
-  if (getrlimit(RLIMIT_NOFILE, &rl) == 0 && used < rl.rlim_cur) {
-    rlim_t avail = rl.rlim_cur - used;
-    if (avail >= 128) {
-      cache_enabled = 1;
-      rlim_t budget = avail - 128;
-      if (budget > rl.rlim_cur / 4)
-        budget = rl.rlim_cur / 4;
-      max_cached_fds = budget > 256 ? 256 : (unsigned)budget;
-      return;
-    }
-  }
-  cache_enabled = 0;
-  max_cached_fds = 0;
-}
-static int openat_cached(int dir, const char *path) {
-  if (!cache_enabled || open_cached_fds >= max_cached_fds)
-    return -1;
-  int fd = openat(dir, path, O_RDONLY | O_CLOEXEC);
-  if (fd >= 0)
-    open_cached_fds++;
-  else if (errno == EMFILE || errno == ENFILE)
-    metrics_drop_caches();
-  return fd;
-}
-static int open_cached(const char *path) { return openat_cached(AT_FDCWD, path); }
-static int proc_open(ProcReader *r, int *slot, const char *path) {
-  *r = (ProcReader){.fd = -1};
-  if (cache_enabled && slot) {
-    if (*slot < 0)
-      *slot = open_cached(path);
-    if (*slot >= 0) {
-      r->fd = *slot;
-      return 1;
-    }
-  }
-  r->fd = open(path, O_RDONLY | O_CLOEXEC);
-  if (r->fd < 0) {
-    if (errno == EMFILE || errno == ENFILE)
-      metrics_drop_caches();
-    return 0;
-  }
-  r->owned = 1;
-  return 1;
-}
-static void proc_close(ProcReader *r, int *slot) {
-  if (r->owned) {
-    if (r->fd >= 0)
-      close(r->fd);
-  } else if ((r->err || r->off == 0) && slot) {
-    close_fd(slot);
-  }
-}
-static ssize_t read_cached(int *fd, const char *path, char *buf, size_t cap) {
-  if (!cache_enabled) {
-    int tmp = open(path, O_RDONLY | O_CLOEXEC);
-    if (tmp < 0)
-      return -1;
-    ssize_t n = read_all_fd(tmp, buf, cap);
-    close(tmp);
-    return n;
-  }
-  if (*fd < 0)
-    *fd = open_cached(path);
-  if (*fd < 0) {
-    int tmp = open(path, O_RDONLY | O_CLOEXEC);
-    if (tmp < 0)
-      return -1;
-    ssize_t n = read_all_fd(tmp, buf, cap);
-    close(tmp);
-    return n;
-  }
-  ssize_t n = read_all_fd(*fd, buf, cap);
-  if (n <= 0) {
-    close_fd(fd);
-    return -1;
-  }
-  return n;
-}
-static int line_cached(int slot, const char *path, char *buf, size_t cap) {
-  ssize_t n = read_cached(&proc_fds[slot], path, buf, cap);
-  if (n <= 0)
-    return 0;
-  buf[strcspn(buf, "\r\n")] = 0;
-  return buf[0] != 0;
-}
-#else
-static int proc_open(ProcReader *r, int *slot, const char *path) {
-  (void)slot;
-  *r = (ProcReader){.fd = open(path, O_RDONLY | O_CLOEXEC), .owned = 1};
-  return r->fd >= 0;
-}
-static void proc_close(ProcReader *r, int *slot) {
-  (void)slot;
-  if (r->fd >= 0)
-    close(r->fd);
+  sock_allowed = getrlimit(RLIMIT_NOFILE, &rl) == 0 && used < rl.rlim_cur &&
+                 rl.rlim_cur - used >= 128;
 }
 #endif
 static U num(const char *s) {
@@ -356,12 +230,7 @@ static void processors(void) {
   U previous_threads = V[M_THREADS];
   V[M_CPU] = V[M_THREADS] = NA;
   ProcReader reader;
-#ifndef METRICS_FIXTURE
-  int *slot = &proc_fds[FD_STAT];
-#else
-  int *slot = NULL;
-#endif
-  if (!proc_open(&reader, slot, ROOT "/proc/stat")) {
+  if (!proc_open(&reader, ROOT "/proc/stat")) {
     memset(cpu, 0, sizeof cpu);
     row(PAGE_CPU, "CPU counters unavailable");
     return;
@@ -415,7 +284,7 @@ static void processors(void) {
       }
     }
   }
-  proc_close(&reader, slot);
+  proc_close(&reader);
   if (!any) {
     memset(cpu, 0, sizeof cpu);
     row(PAGE_CPU, "CPU counters unavailable");
@@ -449,12 +318,8 @@ static void processors(void) {
     row(PAGE_CPU, "%s", cpu_model);
   row(PAGE_CPU, "%u logical CPUs", count);
   char a[20], b[20], c[20];
-#ifndef METRICS_FIXTURE
-  int got_load = line_cached(FD_LOADAVG, ROOT "/proc/loadavg", buf, sizeof buf);
-#else
-  int got_load = line(buf, sizeof buf, ROOT "/proc/loadavg");
-#endif
-  if (got_load && sscanf(buf, "%19s %19s %19s", a, b, c) == 3)
+  if (line(buf, sizeof buf, ROOT "/proc/loadavg") &&
+      sscanf(buf, "%19s %19s %19s", a, b, c) == 3)
     row(PAGE_CPU, "Load  1m %s   5m %s   15m %s", a, b, c);
 }
 static U mem_value(const char *s) {
@@ -467,12 +332,7 @@ static void memory(void) {
   V[M_TOTAL_KIB] = V[M_AVAILABLE_KIB] = V[M_CACHE_KIB] = V[M_SWAP_KIB] = NA;
   U free_swap = NA;
   ProcReader reader;
-#ifndef METRICS_FIXTURE
-  int *slot = &proc_fds[FD_MEMINFO];
-#else
-  int *slot = NULL;
-#endif
-  if (proc_open(&reader, slot, ROOT "/proc/meminfo")) {
+  if (proc_open(&reader, ROOT "/proc/meminfo")) {
     unsigned found = 0;
     char rowbuf[256];
     while (found < 5 && proc_next_line(&reader, rowbuf, sizeof rowbuf)) {
@@ -493,7 +353,7 @@ static void memory(void) {
         found++;
       }
     }
-    proc_close(&reader, slot);
+    proc_close(&reader);
   }
   U total = V[M_TOTAL_KIB], avail = V[M_AVAILABLE_KIB], swap = V[M_SWAP_KIB];
   V[M_MEM_AVAILABLE_BP] = total != NA && total && avail <= total
@@ -522,17 +382,10 @@ static U psi_parse(const char *buf) {
   U p = whole * 100 + frac;
   return p <= 10000 ? p : NA;
 }
-#ifndef METRICS_FIXTURE
-static U psi_slot(int slot, const char *path) {
-  char buf[128];
-  return line_cached(slot, path, buf, sizeof buf) ? psi_parse(buf) : NA;
-}
-#else
 static U psi(const char *path) {
   char buf[128];
   return line(buf, sizeof buf, path) ? psi_parse(buf) : NA;
 }
-#endif
 static void pressure(unsigned page, U n) {
   if (n != NA)
     row(page, "Stalls over 10s  %lu.%02lu%%", n / 100, n % 100);
@@ -599,20 +452,14 @@ static void traffic(U now, int network) {
   unsigned key = network ? M_RX : M_READ_BPS;
   ProcReader reader;
 #ifndef METRICS_FIXTURE
-  int *slot = &proc_fds[network ? FD_NET_DEV : FD_DISKSTATS];
-  if (network && net_sock < 0 && cache_enabled &&
-      open_cached_fds < max_cached_fds) {
+  if (network && net_sock < 0 && sock_allowed) {
     net_sock = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
-    if (net_sock >= 0)
-      open_cached_fds++;
-    else if (errno == EMFILE || errno == ENFILE)
-      metrics_drop_caches();
+    if (net_sock < 0 && (errno == EMFILE || errno == ENFILE))
+      sock_allowed = 0;
   }
-#else
-  int *slot = NULL;
 #endif
-  int opened = proc_open(&reader, slot,
-                         network ? ROOT "/proc/net/dev" : ROOT "/proc/diskstats");
+  int opened =
+      proc_open(&reader, network ? ROOT "/proc/net/dev" : ROOT "/proc/diskstats");
   char path[192], rx[24], tx[24], rowbuf[512];
   U down = 0, up = 0, total_rx = 0, total_tx = 0;
   int valid = 1;
@@ -718,7 +565,7 @@ static void traffic(U now, int network) {
     }
   }
   if (opened)
-    proc_close(&reader, slot);
+    proc_close(&reader);
   if (network && fresh.n) {
     bytes(rx, total_rx);
     bytes(tx, total_tx);
@@ -1042,9 +889,8 @@ static void graphics(void) {
 
 void metrics_shutdown(void) {
 #ifndef METRICS_FIXTURE
-  metrics_drop_caches();
-  cache_enabled = -1;
-  open_cached_fds = max_cached_fds = 0;
+  close_net_sock();
+  sock_allowed = -1;
 #endif
   staging.valid = 0;
 }
@@ -1066,25 +912,15 @@ void metrics_collect(U now_ms, int reset) {
 #endif
   char buf[64];
   V[M_UPTIME] = NA;
-#ifndef METRICS_FIXTURE
-  if (line_cached(FD_UPTIME, ROOT "/proc/uptime", buf, sizeof buf)) {
-#else
   if (line(buf, sizeof buf, ROOT "/proc/uptime")) {
-#endif
     buf[strcspn(buf, ".")] = 0;
     V[M_UPTIME] = num(buf);
   }
   processors();
   memory();
-#ifndef METRICS_FIXTURE
-  V[M_CPU_PSI] = psi_slot(FD_PSI_CPU, ROOT "/proc/pressure/cpu");
-  V[M_MEM_PSI] = psi_slot(FD_PSI_MEM, ROOT "/proc/pressure/memory");
-  V[M_IO_PSI] = psi_slot(FD_PSI_IO, ROOT "/proc/pressure/io");
-#else
   V[M_CPU_PSI] = psi(ROOT "/proc/pressure/cpu");
   V[M_MEM_PSI] = psi(ROOT "/proc/pressure/memory");
   V[M_IO_PSI] = psi(ROOT "/proc/pressure/io");
-#endif
   pressure(PAGE_CPU, V[M_CPU_PSI]);
   pressure(PAGE_MEMORY, V[M_MEM_PSI]);
   if (now_ms >= mounts) {

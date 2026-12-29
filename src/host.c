@@ -54,7 +54,8 @@ typedef struct {
 } Op;
 enum {
   ICON_COUNT = 24,
-  BAND_BYTES = 1024 * 1024,
+  BAND_BYTES = 768 * 1024,
+  BAND_MIN_BYTES = 256 * 1024,
   MAP_BUDGET = 4 * 1024 * 1024,
   RSS_CAP_KIB = 21504,
   RSS_RECLAIM_KIB = 23040
@@ -67,11 +68,12 @@ typedef struct {
   double sx, sy;
   cairo_scaled_font_t *fonts[64];
 } FontSet;
-enum { FONT_SETS = 8 };
+enum { FONT_SETS = 4 };
 static struct {
   Icon icons[ICON_COUNT];
   unsigned next_icon;
   uint8_t *tile;
+  size_t band_bytes;
   Span *spans, *other_spans;
   int spans_cap;
   Op *commands;
@@ -110,13 +112,16 @@ static void clear_fonts(cairo_scaled_font_t *fonts[64]) {
     fonts[i] = NULL;
   }
 }
-static void clear_all_fonts(void) {
-  clear_fonts(host.fonts);
+static void clear_inactive_fonts(void) {
   for (int s = 0; s < FONT_SETS; s++) {
     clear_fonts(host.font_sets[s].fonts);
     host.font_sets[s].sx = host.font_sets[s].sy = 0;
   }
   host.next_font_set = 0;
+}
+static void clear_all_fonts(void) {
+  clear_fonts(host.fonts);
+  clear_inactive_fonts();
 }
 static void switch_font_scale(double sx, double sy) {
   if (host.sx > 0 && host.sy > 0) {
@@ -277,6 +282,20 @@ static size_t current_rss_kib(void) {
   long page = sysconf(_SC_PAGESIZE);
   return page > 0 ? (size_t)rss * (size_t)(page / 1024) : RSS_CAP_KIB;
 }
+static void reclaim_memory(size_t rss) {
+  if (rss >= RSS_CAP_KIB)
+    clear_inactive_fonts();
+  if (rss >= RSS_RECLAIM_KIB) {
+    unmap_frame(&host.frames[0]);
+    unmap_frame(&host.frames[1]);
+    if (host.band_bytes > BAND_MIN_BYTES) {
+      free(host.tile);
+      host.tile = NULL;
+      host.band_bytes = BAND_MIN_BYTES;
+    }
+    malloc_trim(0);
+  }
+}
 static void discard(Frame *f) {
   if (!f->buffer)
     return;
@@ -330,6 +349,7 @@ static bool allocate(Frame *f, int width, int height) {
                                       : NULL;
   size_t rss = current_rss_kib();
   if (rss >= RSS_CAP_KIB) {
+    reclaim_memory(rss);
     if (sib)
       unmap_frame(sib);
     return true;
@@ -480,21 +500,25 @@ U vt_begin(void) {
   host.used = host.length = 0;
   double sx = (double)pw / width * host.zoom / 100.,
          sy = (double)ph / height * host.zoom / 100.;
+  float ds = SDL_GetWindowDisplayScale(host.window);
+  if (ds > 0.f && fabs(pw - width * (double)ds) <= 2.0 &&
+      fabs(ph - height * (double)ds) <= 2.0) {
+    sx = sy = (double)ds * host.zoom / 100.;
+  }
   if (host.sx != sx || host.sy != sy) {
     switch_font_scale(sx, sy);
-    malloc_trim(0);
-    if (current_rss_kib() >= RSS_CAP_KIB) {
+    size_t rss = current_rss_kib();
+    if (rss >= RSS_CAP_KIB) {
       unmap_frame(&host.frames[0]);
       unmap_frame(&host.frames[1]);
+      reclaim_memory(rss);
     }
-  } else if (host.frames[0].pixels || host.frames[1].pixels) {
+    malloc_trim(0);
+  } else {
     U now = SDL_GetTicks();
     if (now >= host.rss_check) {
       host.rss_check = now + 2000;
-      if (current_rss_kib() >= RSS_RECLAIM_KIB) {
-        unmap_frame(&host.frames[0]);
-        unmap_frame(&host.frames[1]);
-      }
+      reclaim_memory(current_rss_kib());
     }
   }
   host.sx = sx;
@@ -853,13 +877,16 @@ static bool rasterize(Frame *frame) {
   int mapped_h = frame->pixels ? frame->map_rows : 0;
   if (mapped_h > frame->height)
     mapped_h = frame->height;
-  int rows = BAND_BYTES / stride;
+  size_t bbytes = host.band_bytes ? host.band_bytes : BAND_BYTES;
+  int rows = (int)(bbytes / (size_t)stride);
   if (!rows)
     return false;
-  if (!host.tile)
-    host.tile = malloc(BAND_BYTES);
-  if (!host.tile)
-    return false;
+  if (!host.tile) {
+    host.tile = malloc(bbytes);
+    if (!host.tile)
+      return false;
+    host.band_bytes = bbytes;
+  }
   bool all = !frame->ops || frame->sx != host.sx || frame->sy != host.sy ||
              memcmp(frame->colours, host.colours, sizeof host.colours);
   if (frame->height > host.spans_cap) {
