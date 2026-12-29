@@ -125,10 +125,21 @@ with tempfile.TemporaryDirectory(dir="build") as runtime:
     assert not act(row,1,0)
     clients[0]["workspace"]["id"]=4
     assert not act(row,1,0)
+    assert lib.proc_refresh_windows()==1
+    lib.proc_publish()
+    lib.proc_acquire()
+    row=group()
+    assert lib.proc_refresh_windows()==0
+    clients[0]["title"]="renamed window"
+    assert lib.proc_refresh_windows()==1
+    lib.proc_publish()
+    lib.proc_acquire()
     clients.clear()
     assert not act(row,1,0)
     assert len(dispatches)==6
-    tick()
+    assert lib.proc_refresh_windows()==1
+    lib.proc_publish()
+    lib.proc_acquire()
     assert get(group(),5,0)==0
     assert not act(group(),0,0)
     lib.proc_shutdown()

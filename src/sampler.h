@@ -10,3 +10,5 @@ uint64_t vt_acquire(void);
 uint64_t vt_recent(uint64_t key, uint64_t seconds_ago);
 uint64_t vt_epoch(void);
 uint64_t vt_sample(uint64_t offset, uint64_t key);
+int vt_ready_fd(void);
+void vt_ready_ack(void);

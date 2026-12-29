@@ -3,6 +3,7 @@ from ctypes import CDLL, c_uint64, c_void_p, c_size_t, create_string_buffer
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import os
+import shutil
 import subprocess
 
 project = Path(__file__).resolve().parents[1]
@@ -230,3 +231,241 @@ data('proc/stat', 'cpu 1400 0 0 5800\ncpu0 140 0 0 490\ncpu2 120 0 0 320')
 sample(172000)
 assert get(18,1)==100 and get(30,1)==2
 print("PASS non-contiguous processor identifiers")
+
+with TemporaryDirectory() as prod_dir:
+    os.chdir(prod_dir)
+    src_code = (project / "metrics.c").read_text().replace('#define ROOT ""', '#define ROOT "."')
+    subprocess.run([os.environ.get("CC", "cc"), "-shared", "-fPIC", "-Wall", "-Wextra",
+                    "-Werror", "-I", str(project), "-x", "c", "-", "-o", "libprod.so"],
+                   input=src_code, text=True, check=True)
+    pm = CDLL("./libprod.so")
+    pm.metric_staged.argtypes = (c_uint64, c_uint64)
+    pm.metric_staged.restype = c_uint64
+    pm.metric_text.argtypes = (c_uint64, c_uint64, c_void_p, c_size_t)
+    pm.metric_text.restype = c_uint64
+
+    def psample(t, reset=0):
+        pm.metrics_collect(t, reset)
+        pm.metrics_publish()
+        pm.metrics_acquire()
+
+    def pget(key, idx=0):
+        return pm.metric_staged(key, idx)
+
+    def prows(page):
+        out = []
+        b = create_string_buffer(256)
+        for i in range(64):
+            n = pm.metric_text(page, i, b, 256)
+            if not n:
+                break
+            out.append(b.raw[:n].decode())
+        return out
+
+    fd_before = len(os.listdir("/proc/self/fd"))
+    h0 = "sys/class/hwmon/hwmon0/"
+    data(h0 + "name", "coretemp")
+    for i in range(1, 18):
+        data(h0 + f"temp{i}_input", 45000)
+        data(h0 + f"temp{i}_crit", 90000)
+    psample(0, 1)
+    assert len(prows(5)) == 17
+    data(h0 + "temp17_input", 96000)
+    psample(2000)
+    assert pget(21) == 2
+
+    Path(h0).rename("retired")
+    data(h0 + "name", "amdgpu")
+    data(h0 + "device/power/runtime_status", "suspended")
+    data(h0 + "temp1_input", 67000)
+    data(h0 + "power1_average", "")
+    data(h0 + "power1_input", 35000000)
+    g0 = "sys/class/drm/card0/device/"
+    data(g0 + "vendor", "0x1002")
+    data(g0 + "power/runtime_status", "suspended")
+    psample(4000, 1)
+    data(h0 + "device/power/runtime_status", "active")
+    data(g0 + "power/runtime_status", "active")
+    data(g0 + "gpu_busy_percent", 75)
+    psample(6000)
+    assert pget(2) == 75 and pget(16) == 67
+    assert any("35 W" in r for r in prows(2))
+
+    Path(g0 + "gpu_busy_percent").chmod(0)
+    psample(7000, 1)
+    Path(g0 + "gpu_busy_percent").chmod(0o644)
+    psample(8000)
+    assert pget(2) == 75
+
+    data("sys/block/sda/diskseq", 3)
+    loops = "\n".join(f"7 {i} loop{i} 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0" for i in range(850))
+    data("proc/diskstats", loops + "\n8 0 sda 10 0 100 0 10 0 100 0 0 0 0 0 0 0 0 0 0")
+    psample(10000, 1)
+    data("proc/diskstats", loops + "\n8 0 sda 10 0 102 0 10 0 100 0 0 0 0 0 0 0 0 0 0")
+    psample(11000)
+    assert pget(23) == 1024
+
+    data("proc/stat", "cpu 10000 0 0 100000\n" + "\n".join(
+        f"cpu{i} 123456789 20000 12345678 1234567890 1234567 0 1234567 0 0 0" for i in range(512)))
+    psample(12000, 1)
+    assert pget(17) == 512
+
+    seq = Path("sys/block/sda/diskseq")
+    seq.chmod(0)
+    data("proc/diskstats", "8 0 sda 10 0 100 0 10 0 100 0 0 0 0 0 0 0 0 0 0")
+    psample(13000, 1)
+    seq.chmod(0o644)
+    psample(14000)
+    data("proc/diskstats", "8 0 sda 10 0 102 0 10 0 100 0 0 0 0 0 0 0 0 0 0")
+    psample(15000)
+    assert pget(23) == 1024
+
+    for child in list(Path("sys/class/hwmon").iterdir()):
+        shutil.rmtree(child)
+    for child in list(Path("sys/class/drm").iterdir()):
+        shutil.rmtree(child)
+    h1 = "sys/class/hwmon/hwmon1/"
+    data(h1 + "name", "k10temp")
+    data(h1 + "temp1_input", 96000)
+    c1 = Path(h1 + "temp1_crit")
+    data(h1 + "temp1_crit", 90000)
+    c1.chmod(0)
+    psample(20000, 1)
+    assert pget(21) == NA
+    c1.chmod(0o444)
+    psample(22000)
+    assert pget(21) == 2
+
+    c1.chmod(0o644)
+    data(h1 + "temp1_crit", 120000)
+    psample(24000)
+    assert pget(21) == 0
+    data(h1 + "temp2_input", 102000)
+    data(h1 + "temp2_crit", 100000)
+    psample(26000)
+    assert pget(21) == 2
+
+    h2 = "sys/class/hwmon/hwmon2/"
+    data(h1 + "temp2_input", 40000)
+    psample(28000)
+    assert pget(21) == 0
+    data(h2 + "name", "nvme")
+    data(h2 + "temp1_input", 95000)
+    data(h2 + "temp1_crit", 90000)
+    os.utime("sys/class/hwmon", (1, 1))
+    psample(30000)
+    assert pget(21) == 2
+
+    for child in list(Path("sys/class/hwmon").iterdir()):
+        shutil.rmtree(child)
+    data("sys/class/hwmon/hwmon0/name", "amdgpu")
+    data("sys/class/hwmon/hwmon0/device/power/runtime_status", "active")
+    data("sys/class/hwmon/hwmon0/temp1_input", 60000)
+    data("sys/class/hwmon/hwmon1/name", "amdgpu")
+    data("sys/class/hwmon/hwmon1/device/power/runtime_status", "active")
+    data("sys/class/hwmon/hwmon1/temp1_input", 40000)
+    psample(32000, 1)
+    first_temp = pget(16)
+    assert first_temp in (60, 40)
+    primary = "hwmon0" if first_temp == 60 else "hwmon1"
+    other_temp = 40 if first_temp == 60 else 60
+    data(f"sys/class/hwmon/{primary}/device/power/runtime_status", "suspended")
+    psample(34000)
+    assert pget(16) == other_temp
+
+    data("sys/class/drm/card0/device/vendor", "0x1002")
+    data("sys/class/drm/card0/device/gpu_busy_percent", 10)
+    data("sys/class/drm/card1/device/vendor", "0x1002")
+    data("sys/class/drm/card1/device/gpu_busy_percent", 75)
+    psample(36000, 1)
+    first_gpu = pget(2)
+    assert first_gpu in (10, 75)
+    first_card = "card0" if first_gpu == 10 else "card1"
+    other_gpu = 75 if first_gpu == 10 else 10
+    Path(f"sys/class/drm/{first_card}/device/vendor").chmod(0)
+    psample(37000, 1)
+    assert pget(2) == other_gpu
+    Path(f"sys/class/drm/{first_card}/device/vendor").chmod(0o444)
+    os.utime("sys/class/drm", (1, 1))
+    psample(38000)
+    assert pget(2) == first_gpu
+    shutil.rmtree(f"sys/class/drm/{first_card}")
+    os.utime("sys/class/drm", (1, 1))
+    psample(39000)
+    assert pget(2) == other_gpu
+
+    other_card = "card1" if first_card == "card0" else "card0"
+    busy = Path(f"sys/class/drm/{other_card}/device/gpu_busy_percent")
+    busy.chmod(0)
+    psample(40000)
+    assert pget(2) == NA
+    busy.chmod(0o644)
+    psample(41000)
+    assert pget(2) == other_gpu
+
+    fds_before_churn = len(os.listdir("/proc/self/fd"))
+    data("sys/block/sdb/diskseq", 9)
+    data("proc/diskstats", "8 16 sdb 10 0 100 0 10 0 100 0 0 0 0 0 0 0 0 0 0")
+    psample(42000)
+    data("proc/diskstats", "")
+    shutil.rmtree("sys/block/sdb")
+    psample(43000)
+    assert len(os.listdir("/proc/self/fd")) <= fds_before_churn
+
+    data("sys/block/sda/diskseq", 123)
+    huge = "\n".join(f"7 {i} loop{i} 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0" for i in range(85000))
+    data("proc/diskstats", huge + "\n8 0 sda 10 0 100 0 10 0 100 0 0 0 0 0 0 0 0 0 0")
+    psample(44000, 1)
+    data("proc/diskstats", huge + "\n8 0 sda 10 0 102 0 10 0 100 0 0 0 0 0 0 0 0 0 0")
+    psample(45000)
+    assert pget(23) == 1024
+
+    freq_p = Path("sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq")
+    data(str(freq_p), 2200000)
+    data("proc/stat", "cpu 1 2 3 4\ncpu0 1 2 3 4")
+    data("proc/diskstats", "8 0 sda 10 0 10 0 10 0 10 0 0 0 0 0 0 0 0 0 0")
+    psample(46000, 1)
+    data("proc/diskstats", "8 0 sda 10 0 11 0 10 0 11 0 0 0 0 0 0 0 0 0 0")
+    psample(47000)
+    assert pget(19) == 2200 and pget(23) == 512
+    freq_p.chmod(0)
+    seq.chmod(0)
+    data("proc/diskstats", "8 0 sda 10 0 12 0 10 0 12 0 0 0 0 0 0 0 0 0 0")
+    psample(48000)
+    assert pget(19) == NA and pget(23) == NA
+    freq_p.chmod(0o644)
+    seq.chmod(0o644)
+    data("proc/diskstats", "8 0 sda 10 0 13 0 10 0 13 0 0 0 0 0 0 0 0 0 0")
+    psample(49000)
+    assert pget(19) == 2200 and pget(23) == NA
+    seq.rename("old-seq")
+    data("sys/block/sda/diskseq", 999)
+    data("proc/diskstats", "8 0 sda 10 0 14 0 10 0 14 0 0 0 0 0 0 0 0 0 0")
+    psample(50000)
+    assert pget(23) == NA
+    data("proc/diskstats", "8 0 sda 10 0 15 0 10 0 15 0 0 0 0 0 0 0 0 0 0")
+    psample(51000)
+    assert pget(23) == 512
+
+    mem_p = Path("proc/meminfo")
+    psi_p = Path("proc/pressure/memory")
+    data(str(mem_p), "MemTotal: 10000 kB\nMemAvailable: 100 kB\nCached: 10 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB")
+    data(str(psi_p), "some avg10=20.00 avg60=0.00 avg300=0.00 total=1234")
+    psample(52000, 1)
+    assert pget(1) == 99 and pget(9) == 2000
+    mem_p.chmod(0)
+    psi_p.chmod(0)
+    psample(53000)
+    assert pget(1) == NA and pget(9) == NA
+    mem_p.unlink()
+    psi_p.unlink()
+    psample(54000)
+    assert pget(1) == NA and pget(9) == NA
+    data(str(mem_p), "MemTotal: 10000 kB\nMemAvailable: 8000 kB\nCached: 10 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB")
+    data(str(psi_p), "some avg10=0.00 avg60=0.00 avg300=0.00 total=1234")
+    psample(55000)
+    assert pget(1) == 20 and pget(9) == 0
+
+    pm.metrics_shutdown()
+    assert len(os.listdir("/proc/self/fd")) <= fd_before
+    print("PASS production metric caches, recovery, scaling and shutdown")

@@ -93,6 +93,51 @@ int main(int argc, char **argv) {
     }
     assert(rasterize(frames + 1));
     verify(frames, frames + 1);
+
+    for (int i = 0; i < 2; i++) {
+      window(&host.frames[i], 1261, 1390);
+      size_t mbytes = 250 * 1261 * 4;
+      void *p = mmap(NULL, mbytes, PROT_READ | PROT_WRITE, MAP_SHARED,
+                     host.frames[i].fd, 0);
+      assert(p != MAP_FAILED);
+      host.frames[i].pixels = p;
+      host.frames[i].map_size = mbytes;
+      host.frames[i].map_rows = 250;
+    }
+    for (int tick = 0; tick < 8; tick++) {
+      Frame *f = &host.frames[tick % 2];
+      draw(f, tick < 4 ? tick : 3);
+      if (tick >= 4)
+        vt_box(20 + tick * 7, 45, 1, 88, 1);
+      assert(rasterize(f));
+      free(frames[2].ops);
+      frames[2].ops = NULL;
+      assert(rasterize(&frames[2]));
+      verify(f, &frames[2]);
+    }
+    host.sx = host.sy = 1.25;
+    clear_all_fonts();
+    for (int tick = 0; tick < 6; tick++) {
+      Frame *f = &host.frames[tick % 2];
+      if (tick == 2)
+        reclaim_memory(RSS_RECLAIM_KIB);
+      draw(f, tick);
+      assert(rasterize(f));
+      free(frames[2].ops);
+      frames[2].ops = NULL;
+      assert(rasterize(&frames[2]));
+      verify(f, &frames[2]);
+    }
+    host.band_bytes = BAND_BYTES;
+    free(host.tile);
+    host.tile = NULL;
+    for (int i = 0; i < 2; i++) {
+      unmap_frame(&host.frames[i]);
+      free(host.frames[i].ops);
+      free(host.frames[i].data);
+      close(host.frames[i].fd);
+      host.frames[i] = (Frame){0};
+    }
   }
   int count = argc > 1 ? 180 : 48;
   uint64_t ns = 0;

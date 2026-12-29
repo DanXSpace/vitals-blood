@@ -5,6 +5,7 @@
 // Worker owns collection and event notification. The caller serializes publish
 // and acquire on its snapshot mutex. Shutdown requires both loops stopped.
 void proc_collect(void);
+int proc_refresh_windows(void);
 void proc_publish(void);
 void proc_acquire(void);
 int proc_event_fd(void);

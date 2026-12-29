@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <fontconfig/fontconfig.h>
 #include <limits.h>
+#include <malloc.h>
 #include <math.h>
 #include <poll.h>
 #include <stdio.h>
@@ -15,6 +16,9 @@
 #include <unistd.h>
 #include <wayland-client.h>
 
+__attribute__((weak)) int vt_ready_fd(void);
+__attribute__((weak)) void vt_ready_ack(void);
+
 typedef uint64_t U;
 
 typedef struct {
@@ -22,9 +26,12 @@ typedef struct {
   int fd;
   int width, height;
   bool owned_by_compositor;
+  uint8_t *pixels;
+  size_t map_size;
+  int map_rows;
   void *ops;
   uint8_t *data;
-  size_t length;
+  size_t length, ops_cap, data_cap;
   unsigned colours[10];
   double sx, sy;
 } Frame;
@@ -37,20 +44,38 @@ static const char *keys[] = {"background", "foreground", "blue", "magenta",
                              "muted",      "red"};
 
 typedef struct {
+  int x1, x2;
+} Span;
+typedef struct {
   enum { LABEL, BOX, PLOT, ICON } type;
   int top, bottom, left, right;
   U x, y, w, h, c, count, next;
   size_t offset, bytes;
 } Op;
-enum { ICON_COUNT = 24, BAND_BYTES = 512 * 1024 };
+enum {
+  ICON_COUNT = 24,
+  BAND_BYTES = 768 * 1024,
+  BAND_MIN_BYTES = 256 * 1024,
+  MAP_BUDGET = 1536 * 1024,
+  RSS_CAP_KIB = 19968,
+  RSS_RECLAIM_KIB = 22528
+};
 typedef struct {
   char name[96];
   cairo_surface_t *image;
 } Icon;
+typedef struct {
+  double sx, sy;
+  cairo_scaled_font_t *fonts[64];
+} FontSet;
+enum { FONT_SETS = 4 };
 static struct {
   Icon icons[ICON_COUNT];
   unsigned next_icon;
   uint8_t *tile;
+  size_t band_bytes;
+  Span *spans, *other_spans;
+  int spans_cap;
   Op *commands;
   uint8_t *data;
   size_t used, length, capacity, bytes;
@@ -63,13 +88,16 @@ static struct {
   Frame frames[2], *drawing;
   cairo_t *ctx;
   cairo_scaled_font_t *fonts[64];
+  FontSet font_sets[FONT_SETS];
+  unsigned next_font_set;
   unsigned colours[10];
   char theme[PATH_MAX], config[PATH_MAX], family[256];
   struct timespec font_time;
   ino_t font_inode;
   struct timespec mtime;
   ino_t inode;
-  U theme_check, previous_commit;
+  U theme_check, previous_commit, rss_check;
+  int held_keys;
   bool retry, typing, guard;
   struct wl_callback *ack;
   unsigned zoom, preferred_zoom;
@@ -77,6 +105,54 @@ static struct {
   U height;
 } host;
 
+static void clear_fonts(cairo_scaled_font_t *fonts[64]) {
+  for (int i = 0; i < 64; i++) {
+    if (fonts[i])
+      cairo_scaled_font_destroy(fonts[i]);
+    fonts[i] = NULL;
+  }
+}
+static void clear_inactive_fonts(void) {
+  for (int s = 0; s < FONT_SETS; s++) {
+    clear_fonts(host.font_sets[s].fonts);
+    host.font_sets[s].sx = host.font_sets[s].sy = 0;
+  }
+  host.next_font_set = 0;
+}
+static void clear_all_fonts(void) {
+  clear_fonts(host.fonts);
+  clear_inactive_fonts();
+}
+static void switch_font_scale(double sx, double sy) {
+  if (host.sx > 0 && host.sy > 0) {
+    int dst = -1;
+    for (int s = 0; s < FONT_SETS; s++) {
+      if (host.font_sets[s].sx == host.sx && host.font_sets[s].sy == host.sy) {
+        dst = s;
+        break;
+      }
+      if (dst < 0 && host.font_sets[s].sx == 0)
+        dst = s;
+    }
+    if (dst < 0)
+      dst = (int)(host.next_font_set++ % FONT_SETS);
+    clear_fonts(host.font_sets[dst].fonts);
+    host.font_sets[dst].sx = host.sx;
+    host.font_sets[dst].sy = host.sy;
+    memcpy(host.font_sets[dst].fonts, host.fonts, sizeof host.fonts);
+    memset(host.fonts, 0, sizeof host.fonts);
+  } else {
+    clear_fonts(host.fonts);
+  }
+  for (int s = 0; s < FONT_SETS; s++) {
+    if (host.font_sets[s].sx == sx && host.font_sets[s].sy == sy) {
+      memcpy(host.fonts, host.font_sets[s].fonts, sizeof host.fonts);
+      memset(host.font_sets[s].fonts, 0, sizeof host.fonts);
+      host.font_sets[s].sx = host.font_sets[s].sy = 0;
+      return;
+    }
+  }
+}
 static bool reload_font(void) {
   struct stat st = {0};
   if (stat(host.config, &st))
@@ -103,9 +179,10 @@ static bool reload_font(void) {
   if (FcPatternGetString(match, FC_FAMILY, 0, &name) == FcResultMatch)
     snprintf(host.family, sizeof host.family, "%s", name);
   FcPatternDestroy(match);
+  clear_all_fonts();
   for (int i = 0; i < 2; i++) {
-    free(host.frames[i].ops);
-    host.frames[i].ops = NULL;
+    host.frames[i].length = 0;
+    host.frames[i].sx = 0;
   }
   host.sx = 0;
   return true;
@@ -185,9 +262,80 @@ static void removed(void *opaque, struct wl_registry *registry, uint32_t name) {
 }
 static const struct wl_registry_listener globals = {global, removed};
 
+static void unmap_frame(Frame *f) {
+  if (!f->pixels)
+    return;
+  munmap(f->pixels, f->map_size);
+  f->pixels = NULL;
+  f->map_size = 0;
+  f->map_rows = 0;
+}
+static size_t current_rss_kib(void) {
+  FILE *fp = fopen("/proc/self/statm", "r");
+  if (!fp)
+    return RSS_CAP_KIB;
+  unsigned long total = 0, rss = 0;
+  int ok = fscanf(fp, "%lu %lu", &total, &rss) == 2;
+  fclose(fp);
+  if (!ok)
+    return RSS_CAP_KIB;
+  long page = sysconf(_SC_PAGESIZE);
+  return page > 0 ? (size_t)rss * (size_t)(page / 1024) : RSS_CAP_KIB;
+}
+static void reclaim_memory(size_t rss) {
+  if (rss >= RSS_CAP_KIB)
+    clear_inactive_fonts();
+  if (rss >= RSS_RECLAIM_KIB) {
+    unmap_frame(&host.frames[0]);
+    unmap_frame(&host.frames[1]);
+    if (host.band_bytes > BAND_MIN_BYTES) {
+      free(host.tile);
+      host.tile = NULL;
+      host.band_bytes = BAND_MIN_BYTES;
+      for (int i = 0; i < 2; i++) {
+        host.frames[i].length = 0;
+        host.frames[i].sx = 0;
+      }
+    }
+    malloc_trim(0);
+  }
+}
+static void try_map_frame(Frame *f, size_t rss) {
+  if (!f || f->pixels || f->fd < 0 || f->width <= 0 || f->height <= 0)
+    return;
+  Frame *sib = f == &host.frames[0]   ? &host.frames[1]
+               : f == &host.frames[1] ? &host.frames[0]
+                                      : NULL;
+  if (rss >= RSS_CAP_KIB) {
+    reclaim_memory(rss);
+    if (sib)
+      unmap_frame(sib);
+    return;
+  }
+  size_t avail = (RSS_CAP_KIB - rss) * 1024;
+  size_t per_buf = MAP_BUDGET / 2;
+  if (!sib || !sib->pixels)
+    avail /= 2;
+  if (avail < per_buf)
+    per_buf = avail;
+  int stride = f->width * 4;
+  int mrows = (int)(per_buf / (size_t)stride);
+  if (mrows > f->height)
+    mrows = f->height;
+  if (mrows > 0) {
+    size_t mbytes = (size_t)mrows * (size_t)stride;
+    void *p = mmap(NULL, mbytes, PROT_READ | PROT_WRITE, MAP_SHARED, f->fd, 0);
+    if (p != MAP_FAILED) {
+      f->pixels = p;
+      f->map_size = mbytes;
+      f->map_rows = mrows;
+    }
+  }
+}
 static void discard(Frame *f) {
   if (!f->buffer)
     return;
+  unmap_frame(f);
   wl_buffer_destroy(f->buffer);
   close(f->fd);
   free(f->ops);
@@ -232,19 +380,20 @@ static bool allocate(Frame *f, int width, int height) {
     discard(f);
     return false;
   }
+  try_map_frame(f, current_rss_kib());
   return true;
 }
 
 void vt_finish(void) {
   if (host.ack)
     wl_callback_destroy(host.ack);
-  for (int i = 0; i < 64; i++)
-    if (host.fonts[i])
-      cairo_scaled_font_destroy(host.fonts[i]);
+  clear_all_fonts();
   for (int i = 0; i < ICON_COUNT; i++)
     if (host.icons[i].image)
       cairo_surface_destroy(host.icons[i].image);
   free(host.tile);
+  free(host.spans);
+  free(host.other_spans);
   free(host.commands);
   free(host.data);
   for (unsigned i = 0; i < 2; i++)
@@ -301,6 +450,7 @@ U vt_start(void) {
              "%s/.config/fontconfig/fonts.conf", home);
   reload_font();
   reload_palette();
+  malloc_trim(0);
   return 1;
 error:
   fprintf(stderr, "Vitals could not open a Wayland shared-memory window. %s\n",
@@ -358,12 +508,31 @@ U vt_begin(void) {
   host.used = host.length = 0;
   double sx = (double)pw / width * host.zoom / 100.,
          sy = (double)ph / height * host.zoom / 100.;
-  if (host.sx != sx || host.sy != sy)
-    for (int i = 0; i < 64; i++) {
-      if (host.fonts[i])
-        cairo_scaled_font_destroy(host.fonts[i]);
-      host.fonts[i] = NULL;
+  float ds = SDL_GetWindowDisplayScale(host.window);
+  if (ds > 0.f && fabs(pw - width * (double)ds) <= 2.0 &&
+      fabs(ph - height * (double)ds) <= 2.0) {
+    sx = sy = (double)ds * host.zoom / 100.;
+  }
+  if (host.sx != sx || host.sy != sy) {
+    switch_font_scale(sx, sy);
+    size_t rss = current_rss_kib();
+    if (rss >= RSS_CAP_KIB) {
+      unmap_frame(&host.frames[0]);
+      unmap_frame(&host.frames[1]);
+      reclaim_memory(rss);
     }
+    malloc_trim(0);
+  } else {
+    U now = SDL_GetTicks();
+    if (now >= host.rss_check) {
+      host.rss_check = now + 2000;
+      size_t rss = current_rss_kib();
+      if (rss >= RSS_CAP_KIB)
+        reclaim_memory(rss);
+      else if (!frame->pixels && rss + 1024 < RSS_CAP_KIB)
+        try_map_frame(frame, rss);
+    }
+  }
   host.sx = sx;
   host.sy = sy;
   host.height = (U)height * 100 / host.zoom;
@@ -512,9 +681,6 @@ static void paint_icon(Op op) {
   cairo_restore(cr);
 }
 
-typedef struct {
-  int x1, x2;
-} Span;
 // Delay ink measurement until a buffer is reused. Resizes and first paint
 // need every operation. Only incremental frames need horizontal bounds.
 static void bounds(const Frame *frame, Op *op, const uint8_t *data) {
@@ -555,7 +721,7 @@ static bool visible(const Span *spans, const Op *op, int y, int rows) {
   }
   return false;
 }
-static void paint(int y, int rows, const Span *spans) {
+static void paint(int y, int clip_y, int clip_rows, const Span *spans) {
   cairo_t *cr = host.ctx;
   if (!spans) {
     ink(0, 1);
@@ -563,43 +729,48 @@ static void paint(int y, int rows, const Span *spans) {
   }
   cairo_translate(cr, 0, -y);
   cairo_scale(cr, host.sx, host.sy);
-  cairo_select_font_face(cr, *host.family ? host.family : "monospace",
-                         CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
   U previous = 0;
+  bool face_set = false;
   for (size_t i = 0; i < host.length; i++) {
-    Op op = host.commands[i];
-    if (op.top >= y + rows || op.bottom <= y)
+    const Op *op = &host.commands[i];
+    if (op->top >= clip_y + clip_rows || op->bottom <= clip_y)
       continue;
-    if (spans && !visible(spans, &op, y, rows))
+    if (spans && !visible(spans, op, clip_y, clip_rows))
       continue;
-    switch (op.type) {
+    switch (op->type) {
     case ICON:
-      paint_icon(op);
+      paint_icon(*op);
       break;
     case BOX:
-      ink(op.c, 1);
-      cairo_rectangle(cr, op.x, op.y, op.w, op.h);
+      ink(op->c, 1);
+      cairo_rectangle(cr, op->x, op->y, op->w, op->h);
       cairo_fill(cr);
       break;
     case LABEL:
-      ink(op.c, 1);
-      if (previous != op.h) {
-        if (op.h < 64 && host.fonts[op.h]) {
-          cairo_set_scaled_font(cr, host.fonts[op.h]);
+      ink(op->c, 1);
+      if (previous != op->h) {
+        if (op->h < 64 && host.fonts[op->h]) {
+          cairo_set_scaled_font(cr, host.fonts[op->h]);
         } else {
-          cairo_set_font_size(cr, op.h);
-          if (op.h < 64)
-            host.fonts[op.h] =
+          if (!face_set) {
+            cairo_select_font_face(cr, *host.family ? host.family : "monospace",
+                                   CAIRO_FONT_SLANT_NORMAL,
+                                   CAIRO_FONT_WEIGHT_NORMAL);
+            face_set = true;
+          }
+          cairo_set_font_size(cr, op->h);
+          if (op->h < 64)
+            host.fonts[op->h] =
                 cairo_scaled_font_reference(cairo_get_scaled_font(cr));
         }
-        previous = op.h;
+        previous = op->h;
       }
-      cairo_move_to(cr, op.x, op.y);
-      cairo_show_text(cr, (char *)host.data + op.offset);
+      cairo_move_to(cr, op->x, op->y);
+      cairo_show_text(cr, (char *)host.data + op->offset);
       break;
     case PLOT:
-      paint_plot(op.x, op.y, op.w, op.h, op.c,
-                 (const U *)(host.data + op.offset), op.count, op.next);
+      paint_plot(op->x, op->y, op->w, op->h, op->c,
+                 (const U *)(host.data + op->offset), op->count, op->next);
       break;
     }
   }
@@ -623,7 +794,7 @@ static void dirty(Span *spans, Frame *frame, const Op *op) {
 }
 // Align by location so one new icon or a longer label does not invalidate
 // every subsequent row. Unmatched operations always dirty their own extent.
-static void changes(Span *spans, Frame *frame) {
+static void changes(Span *spans, Frame *frame, bool populate) {
   size_t i = 0, j = 0;
   Op *old = frame->ops;
   for (size_t k = 0; k < frame->length; k++)
@@ -637,10 +808,11 @@ static void changes(Span *spans, Frame *frame) {
           a->count != b->count || a->next != b->next || a->bytes != b->bytes ||
           (a->bytes &&
            memcmp(frame->data + a->offset, host.data + b->offset, a->bytes))) {
-        bounds(frame, b, host.data);
+        if (b->left < 0)
+          bounds(frame, b, host.data);
         dirty(spans, frame, a);
         dirty(spans, frame, b);
-      } else {
+      } else if (populate && b->left < 0) {
         b->left = a->left;
         b->right = a->right;
         b->top = a->top;
@@ -652,28 +824,131 @@ static void changes(Span *spans, Frame *frame) {
       dirty(spans, frame, a);
       i++;
     } else {
-      bounds(frame, b, host.data);
+      if (b->left < 0)
+        bounds(frame, b, host.data);
       dirty(spans, frame, b);
       j++;
     }
   }
 }
+static bool copy_rows(Frame *dst, const Frame *src, int start, int count,
+                      int stride) {
+  while (count > 0) {
+    int end = start + count;
+    bool dm = dst->pixels && start < dst->map_rows;
+    bool sm = src->pixels && start < src->map_rows;
+    if (dm && end > dst->map_rows)
+      end = dst->map_rows;
+    if (sm && end > src->map_rows)
+      end = src->map_rows;
+    int chunk = end - start;
+    off_t offset = (off_t)start * stride;
+    size_t len = (size_t)chunk * stride;
+    if (dm && sm) {
+      memcpy(dst->pixels + offset, src->pixels + offset, len);
+    } else if (dm) {
+      size_t done = 0;
+      while (done < len) {
+        ssize_t n = pread(src->fd, dst->pixels + offset + done, len - done,
+                          offset + (off_t)done);
+        if (n < 0 && errno == EINTR)
+          continue;
+        if (n <= 0)
+          return false;
+        done += (size_t)n;
+      }
+    } else if (sm) {
+      size_t done = 0;
+      while (done < len) {
+        ssize_t n = pwrite(dst->fd, src->pixels + offset + done, len - done,
+                           offset + (off_t)done);
+        if (n < 0 && errno == EINTR)
+          continue;
+        if (n <= 0)
+          return false;
+        done += (size_t)n;
+      }
+    } else {
+      off_t in = offset, out = offset;
+      while (len) {
+        ssize_t n = copy_file_range(src->fd, &in, dst->fd, &out, len, 0);
+        if (n < 0 && errno == EINTR)
+          continue;
+        if (n <= 0)
+          return false;
+        len -= (size_t)n;
+      }
+    }
+    start += chunk;
+    count -= chunk;
+  }
+  return true;
+}
 static bool rasterize(Frame *frame) {
   int stride = frame->width * 4;
-  int rows = BAND_BYTES / stride;
+  int mapped_h = frame->pixels ? frame->map_rows : 0;
+  if (mapped_h > frame->height)
+    mapped_h = frame->height;
+  size_t bbytes = host.band_bytes ? host.band_bytes : BAND_BYTES;
+  int rows = (int)(bbytes / (size_t)stride);
   if (!rows)
     return false;
-  if (!host.tile)
-    host.tile = malloc(BAND_BYTES);
-  if (!host.tile)
-    return false;
+  if (!host.tile) {
+    host.tile = malloc(bbytes);
+    if (!host.tile)
+      return false;
+    host.band_bytes = bbytes;
+  }
   bool all = !frame->ops || frame->sx != host.sx || frame->sy != host.sy ||
              memcmp(frame->colours, host.colours, sizeof host.colours);
-  Span *spans = calloc(frame->height, sizeof *spans);
+  if (frame->height > host.spans_cap) {
+    Span *a = reallocarray(host.spans, frame->height, sizeof *a);
+    Span *b = reallocarray(host.other_spans, frame->height, sizeof *b);
+    if (a)
+      host.spans = a;
+    if (b)
+      host.other_spans = b;
+    if (a && b)
+      host.spans_cap = frame->height;
+  }
+  Span *spans = frame->height <= host.spans_cap ? host.spans : NULL;
   if (!spans)
     all = true;
   if (!all) {
-    changes(spans, frame);
+    memset(spans, 0, (size_t)frame->height * sizeof *spans);
+    changes(spans, frame, true);
+    Frame *sib = frame == &host.frames[0]   ? &host.frames[1]
+                 : frame == &host.frames[1] ? &host.frames[0]
+                                            : NULL;
+    if (sib && sib->ops && sib->fd >= 0 && sib->width == frame->width &&
+        sib->height == frame->height && sib->sx == host.sx &&
+        sib->sy == host.sy &&
+        !memcmp(sib->colours, host.colours, sizeof host.colours)) {
+      memset(host.other_spans, 0, (size_t)frame->height * sizeof *spans);
+      changes(host.other_spans, sib, false);
+      for (int y = 0; y < frame->height;) {
+        if (!spans[y].x2) {
+          y++;
+          continue;
+        }
+        int start = y;
+        bool clean_in_sib = true, broad = false;
+        while (y < frame->height && spans[y].x2) {
+          if (host.other_spans[y].x2)
+            clean_in_sib = false;
+          if (spans[y].x2 - spans[y].x1 > frame->width / 2)
+            broad = true;
+          y++;
+        }
+        bool both_mapped = frame->pixels && sib->pixels && y <= mapped_h &&
+                           y <= sib->map_rows;
+        if (clean_in_sib && (both_mapped || stride <= 12288 || broad) &&
+            copy_rows(frame, sib, start, y - start, stride)) {
+          for (int k = start; k < y; k++)
+            spans[k] = (Span){0, 0};
+        }
+      }
+    }
     // Broaden before culling. Every pixel included in a coalesced write
     // must be reconstructed even if only part of that row changed.
     for (int y = 0; y < frame->height; y++) {
@@ -681,10 +956,7 @@ static bool rasterize(Frame *frame) {
         spans[y] = (Span){0, frame->width};
     }
   }
-  free(frame->ops);
-  free(frame->data);
-  frame->ops = NULL;
-  frame->data = NULL;
+  frame->length = 0;
   for (int y = 0; y < frame->height; y += rows) {
     int n = frame->height - y;
     if (n > rows)
@@ -697,68 +969,97 @@ static bool rasterize(Frame *frame) {
         last--;
       if (first == last)
         continue;
+    }
+    bool direct = all && frame->pixels && y + n <= mapped_h;
+    uint8_t *dst = direct ? frame->pixels + (size_t)y * stride : host.tile;
+    if (!all) {
       unsigned fill = host.colours[0] | 0xff000000;
       for (int k = first; k < last; k++) {
-        uint32_t *line = (uint32_t *)(host.tile + (k - y) * stride);
+        uint32_t *line = (uint32_t *)(dst + (size_t)(k - y) * stride);
         for (int x = spans[k].x1; x < spans[k].x2; x++)
           line[x] = fill;
       }
     }
     cairo_surface_t *image = cairo_image_surface_create_for_data(
-        host.tile, CAIRO_FORMAT_RGB24, frame->width, n, stride);
+        dst, CAIRO_FORMAT_RGB24, frame->width, n, stride);
     host.ctx = cairo_create(image);
-    paint(y, n, all ? NULL : spans);
+    paint(y, first, last - first, all ? NULL : spans);
     bool ok = cairo_status(host.ctx) == CAIRO_STATUS_SUCCESS;
     cairo_destroy(host.ctx);
     host.ctx = NULL;
     cairo_surface_destroy(image);
     if (!ok)
       goto failed;
-    // Coalesce broad changes into one write. A narrow label only needs the
-    // changed part of each scanline copied from the fully rendered band.
-    for (int k = first; k < last;) {
-      int from = k;
-      int left = all ? 0 : spans[k].x1,
-          right = all ? frame->width : spans[k].x2;
-      k++;
-      if (right <= left)
-        continue;
-      if (right - left == frame->width) {
-        while (k < last && (all || spans[k].x2 - spans[k].x1 == frame->width))
-          k++;
-      }
-      int off = (from - y) * stride + left * 4;
-      int len = (k - from - 1) * stride + (right - left) * 4;
-      for (int i = 0; i < len;) {
-        ssize_t copied = pwrite(frame->fd, host.tile + off + i, len - i,
-                                stride * y + off + i);
-        if (copied < 0 && errno == EINTR)
+    if (!direct) {
+      // Coalesce broad changes into one write. A narrow label only needs the
+      // changed part of each scanline copied from the fully rendered band.
+      for (int k = first; k < last;) {
+        int from = k;
+        int left = all ? 0 : spans[k].x1,
+            right = all ? frame->width : spans[k].x2;
+        bool in_map = k < mapped_h;
+        k++;
+        if (right <= left)
           continue;
-        if (copied <= 0)
-          goto failed;
-        i += copied;
+        if (right - left == frame->width) {
+          while (k < last && (k < mapped_h) == in_map &&
+                 (all || spans[k].x2 - spans[k].x1 == frame->width))
+            k++;
+        }
+        int off = (from - y) * stride + left * 4;
+        int len = (k - from - 1) * stride + (right - left) * 4;
+        if (in_map) {
+          memcpy(frame->pixels + (size_t)y * stride + off, host.tile + off,
+                 (size_t)len);
+        } else {
+          for (int i = 0; i < len;) {
+            ssize_t copied = pwrite(frame->fd, host.tile + off + i, len - i,
+                                    (off_t)stride * y + off + i);
+            if (copied < 0 && errno == EINTR)
+              continue;
+            if (copied <= 0)
+              goto failed;
+            i += copied;
+          }
+        }
       }
     }
   }
-  free(spans);
-  frame->ops = malloc(host.length * sizeof(Op));
-  frame->data = malloc(host.used + 1);
-  if (frame->ops && frame->data) {
-    frame->length = host.length;
-    if (host.length)
-      memcpy(frame->ops, host.commands, host.length * sizeof(Op));
-    if (host.used)
-      memcpy(frame->data, host.data, host.used);
-    frame->sx = host.sx;
-    frame->sy = host.sy;
-    memcpy(frame->colours, host.colours, sizeof host.colours);
-  } else {
-    free(frame->ops);
-    frame->ops = NULL;
+  if (!frame->ops || host.length > frame->ops_cap) {
+    Op *p = reallocarray(frame->ops, host.length ? host.length : 1, sizeof(Op));
+    if (!p) {
+      free(frame->ops);
+      frame->ops = NULL;
+      frame->ops_cap = 0;
+      return true;
+    }
+    frame->ops = p;
+    frame->ops_cap = host.length ? host.length : 1;
   }
+  if (!frame->data || host.used + 1 > frame->data_cap) {
+    uint8_t *p = realloc(frame->data, host.used + 1);
+    if (!p) {
+      free(frame->ops);
+      frame->ops = NULL;
+      frame->ops_cap = 0;
+      return true;
+    }
+    frame->data = p;
+    frame->data_cap = host.used + 1;
+  }
+  frame->length = host.length;
+  if (host.length)
+    memcpy(frame->ops, host.commands, host.length * sizeof(Op));
+  if (host.used)
+    memcpy(frame->data, host.data, host.used);
+  frame->sx = host.sx;
+  frame->sy = host.sy;
+  memcpy(frame->colours, host.colours, sizeof host.colours);
   return true;
 failed:
-  free(spans);
+  free(frame->ops);
+  frame->ops = NULL;
+  frame->ops_cap = 0;
   return false;
 }
 static void acknowledged(void *data, struct wl_callback *cb, uint32_t time) {
@@ -803,7 +1104,8 @@ static void paint_plot(U x, U y, U w, U h, U c, const U *values, size_t count,
     cairo_rectangle(cr, x, y + h * j / 4, w, 1);
   cairo_fill(cr);
   cairo_set_line_width(cr, 1.7);
-  cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+  cairo_set_line_join(cr, CAIRO_LINE_JOIN_BEVEL);
+  cairo_set_antialias(cr, CAIRO_ANTIALIAS_FAST);
   double dx = count > 1 ? (double)w / (count - 1) : 0;
   size_t i = 0;
   while (i < count) {
@@ -812,6 +1114,12 @@ static void paint_plot(U x, U y, U w, U h, U c, const U *values, size_t count,
       U val = values[(next + i) % count];
       if (val > 100)
         break;
+      if (i > start && i + 1 < count &&
+          val == values[(next + i - 1) % count] &&
+          val == values[(next + i + 1) % count]) {
+        i++;
+        continue;
+      }
       double ax = x + dx * i, ay = y + h * (1. - val / 100.);
       if (i == start)
         cairo_move_to(cr, ax, ay);
@@ -827,11 +1135,14 @@ static void paint_plot(U x, U y, U w, U h, U c, const U *values, size_t count,
       cairo_line_to(cr, x + dx * (i - 1), y + h);
       cairo_line_to(cr, x + dx * start, y + h);
       cairo_close_path(cr);
+      cairo_set_antialias(cr, CAIRO_ANTIALIAS_NONE);
       ink(c, .19);
       cairo_fill(cr);
+      cairo_set_antialias(cr, CAIRO_ANTIALIAS_FAST);
     }
     i++;
   }
+  cairo_set_antialias(cr, CAIRO_ANTIALIAS_DEFAULT);
 }
 
 void vt_typing(U active) {
@@ -913,14 +1224,24 @@ static U translate(SDL_Event e) {
   case SDL_EVENT_WINDOW_HIDDEN:
   case SDL_EVENT_WINDOW_MINIMIZED:
   case SDL_EVENT_WINDOW_OCCLUDED:
+    host.held_keys = 0;
     return 5;
+  case SDL_EVENT_WINDOW_FOCUS_LOST:
+    host.held_keys = 0;
+    break;
   case SDL_EVENT_WINDOW_SHOWN:
   case SDL_EVENT_WINDOW_EXPOSED:
   case SDL_EVENT_WINDOW_RESTORED:
   case SDL_EVENT_WINDOW_FOCUS_GAINED:
     return 6;
   case SDL_EVENT_KEY_DOWN:
+    if (!e.key.repeat)
+      host.held_keys++;
     return key(e.key);
+  case SDL_EVENT_KEY_UP:
+    if (host.held_keys > 0)
+      host.held_keys--;
+    break;
   case SDL_EVENT_TEXT_INPUT:
     if (host.typing && e.text.text) {
       SDL_strlcpy(host.input, e.text.text, sizeof host.input);
@@ -941,6 +1262,8 @@ static U translate(SDL_Event e) {
 }
 
 U vt_event(U timeout_ms) {
+  if (vt_ready_fd && vt_ready_fd() < 0 && timeout_ms == 1000)
+    timeout_ms = 200;
   U deadline = SDL_GetTicks() + timeout_ms;
   for (;;) {
     SDL_Event e;
@@ -968,16 +1291,47 @@ U vt_event(U timeout_ms) {
       return 0;
     if (wl_display_get_error(host.display))
       return 1;
-    struct pollfd fd = {wl_display_get_fd(host.display), POLLIN, 0};
-    if (wl_display_flush(host.display) < 0) {
-      if (errno != EAGAIN)
+    if (wl_display_prepare_read(host.display) != 0) {
+      if (wl_display_dispatch_pending(host.display) < 0)
         return 1;
-      fd.events |= POLLOUT;
+      continue;
+    }
+    struct pollfd fds[2] = {{wl_display_get_fd(host.display), POLLIN, 0},
+                            {vt_ready_fd ? vt_ready_fd() : -1, POLLIN, 0}};
+    if (wl_display_flush(host.display) < 0) {
+      if (errno != EAGAIN) {
+        wl_display_cancel_read(host.display);
+        return 1;
+      }
+      fds[0].events |= POLLOUT;
     }
     U next = deadline < host.theme_check ? deadline : host.theme_check;
-    if (poll(&fd, 1, (int)(next - now)) < 0 && errno != EINTR)
+    if (host.held_keys > 0 && next > now + 16)
+      next = now + 16;
+    nfds_t nfds = fds[1].fd >= 0 ? 2 : 1;
+    int res = poll(fds, nfds, (int)(next - now));
+    int err = res < 0 ? errno : 0;
+    if (res > 0 && (fds[0].revents & POLLIN)) {
+      if (wl_display_read_events(host.display) < 0)
+        return 1;
+      if (wl_display_dispatch_pending(host.display) < 0)
+        return 1;
+    } else {
+      wl_display_cancel_read(host.display);
+    }
+    if (res < 0 && err != EINTR)
       return 1;
-    if (fd.revents & (POLLERR | POLLHUP | POLLNVAL))
+    if (res > 0 && (fds[0].revents & (POLLERR | POLLHUP | POLLNVAL)))
       return 1;
+    if (res > 0 && nfds == 2 && (fds[1].revents & POLLIN)) {
+      if (vt_ready_ack)
+        vt_ready_ack();
+      while (SDL_PollEvent(&e)) {
+        U code = translate(e);
+        if (code)
+          return code;
+      }
+      return 0;
+    }
   }
 }

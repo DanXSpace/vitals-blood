@@ -1,0 +1,32 @@
+
+Intel ACPI Component Architecture
+ASL+ Optimizing Compiler/Disassembler version 20251212
+Copyright (c) 2000 - 2025 Intel Corporation
+
+ASL Input:     tests/hardware/battery.asl -     459 bytes      7 keywords      0 source lines
+AML Output:    /tmp/tmp.kSkyWIMSJ9/battery.aml -     147 bytes      0 opcodes       7 named objects
+
+Compilation successful. 0 Errors, 0 Warnings, 0 Remarks, 5 Optimizations
+0b68c94a7553e2968324d5e25c5c0032b634c1d9ad58dcfe78320e71bf276c2d  build/vitals-blood
+ACPI [Battery 62%  Discharging]
+READY
+MAPPED on virtual CPU
+model name	: Intel Core i7 9xx (Nehalem Class Core i7)
+VmHWM:	   15116 kB
+VmRSS:	   15116 kB
+PASS QEMU observed SUSPEND and WAKEUP
+Guest returned from sleep
+0: 4.237 ms, 1074 raw 0 groups 0 ready 0 io
+1: 3.870 ms, 1074 raw 0 groups 1074 ready 1005 io
+2: 3.597 ms, 1074 raw 0 groups 1074 ready 1005 io
+3: 4.209 ms, 1074 raw 0 groups 1074 ready 1005 io
+4: 3.706 ms, 1074 raw 0 groups 1074 ready 1005 io
+5: 2.976 ms, 1074 raw 0 groups 1074 ready 1005 io
+6: 3.481 ms, 1074 raw 0 groups 1074 ready 1005 io
+7: 2.975 ms, 1074 raw 0 groups 1074 ready 1005 io
+VmHWM:	   15332 kB
+VmRSS:	   15332 kB
+write_bytes: 0
+Clean shutdown after task churn
+GUEST PASS
+[   32.347265][    T1] reboot: Power down

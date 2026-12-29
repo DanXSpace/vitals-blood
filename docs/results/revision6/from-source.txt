@@ -1,0 +1,58 @@
+cd src && blood check
+ok: check
+mkdir -p build
+cd src && blood test
+note: test verdict cache disabled for .: native link inputs could not be proved
+ok listed=0 picked=4 executed=4 passed=4 failed=0 skipped=0 refused=0
+cc -DDELIVERY_FIXTURE -Wl,--wrap=clock_gettime -O2 -pthread tests/delivery.c src/sampler.c -o build/delivery
+build/delivery
+bounded delivery, history during pause and prompt shutdown passed
+python3 src/tests/metrics.py
+Linux metric fixtures passed
+PASS memory accounting with separate cache
+PASS CPU name, live clocks and topology changes
+PASS non-contiguous processor identifiers
+PASS production metric caches, recovery, scaling and shutdown
+python3 tests/app.py
+ok: built vitals.main -> probe
+PASS user workflow
+PASS H/L in group inspection select the focus destination and E shows members
+PASS reverse and restore the active sort with R
+PASS desktop and tiled view navigation, search, expansion and pause
+PASS clicked CPU inspection, frozen timeline, cancellation without external effects
+PASS resource and range shortcuts, search and confirmation isolation
+PASS graph hover at both endpoints and midpoint
+PASS stale targets, unavailable frames, back navigation and 1000 rows
+PASS dismissal persists through pause
+PASS dismissal survives missing observations until sustained recovery
+PASS scoped dismissals and matching evidence through recovery and pause
+PASS expanded process ancestry
+PASS application CPU denominator, contention, candidates and absent thermal limit
+PASS pointer below 1000 logical pixels
+PASS initial identity after sort, invalid process state and return to graph position
+PASS resource keys follow identity and ranges respect history settings
+src/tests/proc.sh
+ok: immutable process snapshots, rates, stale and protected actions, child signals
+ok: shared usage, workspace ordering, verified focus, stale targets and closed windows
+ok: fresh reads, resume rebaseline and restart descriptor cleanup
+ok: fresh reads, resume rebaseline and restart descriptor cleanup
+ok: failed enumeration invalidates the list and resets rates
+ok: descriptor pressure does not truncate snapshots
+ok: transient passwd lookup failure recovers on next scan
+cc -O3 src/tests/host-pixels.c -lSDL3 -lcairo -lfontconfig -lwayland-client -lm -o build/check-pixels
+build/check-pixels
+frames=48 errors=0 mean_us=882.55
+python3 tests/replay-pressure.py
+note: test verdict cache disabled for .: native link inputs could not be proved
+ok listed=0 picked=5 executed=5 passed=5 failed=0 skipped=0 refused=0
+PASS 270 quiet desktop threshold checks
+python3 tests/pressure/replay.py
+ok: built vitals.main -> probe
+quiet 1203  quiet
+memory 16226 Critical Memory stalls
+recover1 50291 Warning Memory stalls
+recover1 91329  quiet
+io 116352 Warning I/O stalls
+recover2 175425  quiet
+cpu 246483 Warning CPU 
+recover3 272508  quiet

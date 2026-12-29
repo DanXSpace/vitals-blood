@@ -12,7 +12,7 @@ Vitals is a keyboard-driven system monitor built with [Blood](https://buildwithb
 
 Vitals follows your Omarchy palette and monospace font. It keeps history in memory and stops collecting when you close the window. It needs no daemon, account or upload.
 
-> **Release status** · This is the 1.0 release candidate. No stable release or AUR package has been published. Visible idle CPU averaged 0.524% of one core in the sustained test, above the 0.5% target. See the [measurements and limitations](docs/validation.md).
+> **Release status** · This is the 1.0 release candidate. No stable release or AUR package has been published yet. Visible idle CPU averaged 0.420% of one core across five one-minute windows (0.407% to 0.443%) and measured 0.392% on native Hyprland, meeting the 0.5% target at default sampling cadences. See the [measurements and limitations](docs/validation.md).
 
 ## Build and run on Omarchy
 

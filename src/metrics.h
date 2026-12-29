@@ -13,6 +13,7 @@ const Evidence *metrics_evidence(void);
 void metrics_collect(uint64_t now_ms, int reset);
 void metrics_publish(void);
 void metrics_acquire(void);
+void metrics_shutdown(void);
 uint64_t metric_staged(uint64_t key, uint64_t index);
 uint64_t metric_read(uint64_t key, uint64_t index);
 uint64_t metric_text(uint64_t key, uint64_t index, uint8_t *out, size_t cap);

@@ -28,7 +28,7 @@ fn run()->u8 needs {Host,std.sys.Env,std.sys.Fs} {
             }
         }
         if dirty && s.ready && !s.hidden {draw(mut s);dirty=false}
-        let e=Host.event(if !s.ready{2}else if s.hidden{1500}else if s.transition>0{12}else{200})
+        let e=Host.event(if !s.ready{2}else if s.hidden{1500}else if s.transition>0{12}else{1000})
         if e==0 {
             if !s.hidden&&s.transition>0{s.transition-=1;dirty=true}
             continue
