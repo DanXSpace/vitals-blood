@@ -113,10 +113,11 @@ fn render_pixels(mut ctx:Live,mut b:Buffer,move ops:Vec<Paint>,zoom:u64,limit:u6
         defer Desktop.drop_context(cr)
         Desktop.scale(cr,sx,sy)
         if ctx.scale_x!=sx||ctx.scale_y!=sy{
-            free_fonts(mut ctx)
+            free_scaled_fonts(mut ctx)
             ctx.scale_x=sx;ctx.scale_y=sy
             ctx.fonts=Vec.filled<u64>(22,0)
-            Desktop.font(cr,c"monospace",0,0)
+            if ctx.face==0{ctx.face=monospace()}
+            if ctx.face!=0{Desktop.use_face(cr,ctx.face)}else{Desktop.font(cr,c"monospace",0,0)}
             for n in [10u64,12,13,14,15,16,18,21]{
                 Desktop.font_size(cr,n.to_f64())
                 ctx.fonts[n]=Desktop.hold_font(Desktop.scaled(cr))

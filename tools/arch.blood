@@ -9,7 +9,7 @@ fn pkgbuild(binary:bool,aur:bool,hash:str)->str{
     let libc=if binary{"glibc>=2.42"}else{"glibc"}
     let text="# SPDX-License-Identifier: MIT\npkgname=$pkg\npkgver=1.0.0\npkgrel=1\n"
     text.push("pkgdesc='Native Wayland system monitor with Hyprland workspace focus'\narch=('x86_64')\nlicense=('MIT')\n")
-    text.push("depends=('$libc' 'sdl3' 'cairo' 'fontconfig' 'wayland' 'json-c' 'libxkbcommon' 'ttf-font')\n")
+    text.push("depends=('$libc' 'sdl3' 'cairo' 'fontconfig>=2:2.17.0' 'wayland' 'json-c' 'libxkbcommon' 'ttf-font')\n")
     if binary{text.push("provides=('vitals-blood=1.0.0')\nconflicts=('vitals-blood')\n")}
     else{text.push("makedepends=('clang' 'binutils')\n")}
     text.push("options=('!strip' '!debug' '!lto')\n")

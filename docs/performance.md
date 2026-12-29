@@ -1,5 +1,38 @@
 # Blood performance measurements
 
+## Lower memory use and comparison with btop
+
+This build keeps the selected font face and releases the index of installed fonts once matching finishes. It uses Fontconfig 2.17 or newer. Changing the configured font reloads the face. A live test changed JetBrains Mono to Adwaita Mono without restarting. The renderer now maps 512 KiB of scanlines at a time, plus page alignment. These are process RSS measurements including shared mappings. Wayland backing files and compositor memory are discussed below.
+
+| Test | Earlier build | Current build |
+|---|---:|---:|
+| [Native Hyprland peak](results/lean/native.jsonl) including the wider hidden tile | 19,476 KiB | 16,144 KiB |
+| [1261 × 1390 visible peak](results/lean/idle.jsonl) over five minutes | 19,308 KiB | 15,508 KiB |
+| [4K peak after 16 minutes at 250 ms](results/lean/memory.jsonl) | 20,972 KiB | 17,796 KiB |
+| Visible CPU, five one-minute windows | 0.434% mean | 0.450% mean |
+| Native CPU, visible then hidden | 0.389% / 0.036% | 0.416% / 0.045% |
+| [Scroll](results/lean/presentation.log) and [resize](results/lean/resize.log) | 300 / 299 FPS | 300 / 292 FPS |
+
+The same machine and procedures were used for both builds. All five current CPU windows were under 0.5%. CPU and frame rates vary with desktop activity. Three cold launches took 50.494–52.938 ms. [All 16 unit tests and integration checks](results/lean/test.log), [layout and scaling](results/lean/smoke.log), [syscall tracing](results/lean/privacy.log), [500 children and 100 window cycles](results/lean/churn.jsonl) and [local Arch packages](results/lean/package.log) passed. The 92-minute endurance result below belongs to the earlier executable.
+
+The current stripped binary is 838,104 bytes with SHA-256 `cba550138938e6de5583df906b06a82c68698be23b232decde8c2d9d4734700a`. Reproduce with the commands below, using three pairs for the presentation probe.
+
+### btop comparison
+
+Run `build/tools btop 180` with btop 1.4.8 and Foot 1.28.0. The [comparison log](results/lean/btop.jsonl) covers three consecutive 180-second windows in a private 1024 × 720 Sway session after three seconds of warm-up each. Each application used a fresh configuration. Vitals sampled resources every second and processes every two seconds without Hyprland integration. btop ran in a new Foot terminal for each interval. The 4K test ran concurrently, and the visible CPU test overlapped part of the comparison.
+
+| Process | CPU, one logical core | Ending RSS |
+|---|---:|---:|
+| Vitals | 0.385% | 15.63 MiB |
+| btop, default 2 s | 0.308% | 12.20 MiB |
+| Foot hosting default btop | 0.235% | 23.96 MiB |
+| btop, 1 s | 0.561% | 12.23 MiB |
+| Foot hosting 1 s btop | 0.415% | 24.18 MiB |
+
+The CPU values include each process’s threads. A dedicated terminal adds rendering work, while an existing one can share costs with other uses. Adding RSS across processes can double-count shared pages. Neither application's figures include the compositor.
+
+## Earlier build at 138b846
+
 The [original Blood port](blood-migration.md) exceeded both the CPU and resident-memory limits. The revised build reduced the peak on the native workspace change from 30,992 to 19,476 KiB. One early cold launch exceeded 100 ms. All ten cold launches in the larger repeat were below 54 ms.
 
 | Check | Target | Measurement |
@@ -14,7 +47,7 @@ The [original Blood port](blood-migration.md) exceeded both the CPU and resident
 | [Monitoring](results/blood-native/privacy.log) | No storage writes or daemon | Eight-second syscall trace passed. The process closed cleanly and monitoring stopped. Long runs also checked write_bytes |
 | Stripped binary | <5 MiB | 0.795 MiB |
 
-## What changed
+### What changed
 
 The old renderer mapped and prefaulted an entire shared buffer on each redraw. A 2536 × 1390 tile could add 13.4 MiB to process RSS while painting. The renderer now lays out the frame once, compares it with the previous contents of the selected buffer and paints only the affected bands. Each mapping holds up to 2 MiB of rows plus page alignment. Full and incremental draws share the same global pixel coordinates.
 
@@ -22,7 +55,7 @@ Wayland still needs the complete backing files. At 3840 × 2160 each buffer can 
 
 History capacity follows the configured time range and refresh rate. At defaults it retains at most 911 slots, including scheduling slack. Copying samples into the UI thread’s history lets the worker reclaim transient storage sooner. Process sampling parses counters in the reusable read buffer and copies only the name. Sensor discovery skips missing optional attributes. Before starting the worker, Vitals briefly duplicates an event descriptor at a higher number so Linux can grow the descriptor table once. This avoids repeated stalls when the first process scan opens hundreds of files. The duplicate closes immediately. If the operation fails or the file limit is low, scanning works without it. The default resource interval remains one second, with regular process scans every two seconds and hidden collection every 15 seconds.
 
-## Reproduction
+### Reproduction
 
 Tested 2026-12-29 on a Ryzen 7 7800X3D with 16 logical CPUs, 30.94 GiB RAM, AMD graphics and NVMe storage. Linux 7.3.10-6-omarchy, Hyprland 0.57.2 at 2560 × 1440, 300 Hz and scale 1, plus private headless Sway 1.12 with Pixman at scale 1. The desktop remained in use. The endurance monitor ran alongside the other tests.
 
@@ -51,7 +84,7 @@ CPU percentages sum thread scheduler runtimes over wall time, with 100% represen
 
 The presentation test builds a separate instrumented copy. It times from just before launch to the first compositor presentation and counts changed pixel samples over three seconds using Wayland presentation feedback. For cold runs it syncs and evicts a private executable and copies of linked libraries, verifying zero resident pages with fincore. Warm runs read them back. System fonts, the compositor and other caches may already be warm. Resize drives the tile faster than the display can present submissions.
 
-## Workload details
+### Workload details
 
 The release archive rebuilt to the same stripped executable byte for byte. The [test log](results/blood-native/test.log) records 15 passing unit tests plus integration checks. Pixel comparisons cover full and incremental draws at two scales, using small bands to force text and graphs across boundaries. History tests cover wraparound at 250 and 1000 ms, both endpoints and label alignment. Other checks cover process ownership, signals, pressure replay, local window attribution and navigation. [Smoke tests](results/blood-native/smoke.log) exercised dark, light, 1.25× and 2× layouts. [Both Arch payloads](results/blood-native/package.log) matched staging.
 

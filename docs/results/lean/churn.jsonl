@@ -1,0 +1,13 @@
+{"sha256":"cba550138938e6de5583df906b06a82c68698be23b232decde8c2d9d4734700a","mode":"accelerated"}
+{"baseline":{"matches":0,"fds":713,"rss_kib":15172,"peak_kib":15292,"write_bytes":0}}
+{"batch":1,"loaded":{"matches":100,"fds":813,"rss_kib":15356,"peak_kib":15356,"write_bytes":0,"opened":50},"cleared":{"matches":0,"fds":700,"rss_kib":15304,"peak_kib":15428,"write_bytes":0}}
+{"batch":2,"loaded":{"matches":100,"fds":800,"rss_kib":15524,"peak_kib":15684,"write_bytes":0,"opened":50},"cleared":{"matches":0,"fds":710,"rss_kib":15536,"peak_kib":15684,"write_bytes":0}}
+{"batch":3,"loaded":{"matches":100,"fds":810,"rss_kib":15592,"peak_kib":15684,"write_bytes":0,"opened":50},"cleared":{"matches":0,"fds":710,"rss_kib":15600,"peak_kib":15684,"write_bytes":0}}
+{"batch":4,"loaded":{"matches":100,"fds":810,"rss_kib":15644,"peak_kib":15684,"write_bytes":0,"opened":50},"cleared":{"matches":0,"fds":710,"rss_kib":15660,"peak_kib":15684,"write_bytes":0}}
+{"batch":5,"loaded":{"matches":100,"fds":811,"rss_kib":15668,"peak_kib":15684,"write_bytes":0,"opened":50},"cleared":{"matches":0,"fds":711,"rss_kib":15672,"peak_kib":15684,"write_bytes":0}}
+{"batch":6,"loaded":{"matches":100,"fds":811,"rss_kib":15672,"peak_kib":15684,"write_bytes":0,"opened":50},"cleared":{"matches":0,"fds":713,"rss_kib":15672,"peak_kib":15684,"write_bytes":0}}
+{"batch":7,"loaded":{"matches":100,"fds":814,"rss_kib":15684,"peak_kib":15684,"write_bytes":0,"opened":50},"cleared":{"matches":0,"fds":716,"rss_kib":15684,"peak_kib":15684,"write_bytes":0}}
+{"batch":8,"loaded":{"matches":100,"fds":816,"rss_kib":15696,"peak_kib":15696,"write_bytes":0,"opened":50},"cleared":{"matches":0,"fds":716,"rss_kib":15696,"peak_kib":15696,"write_bytes":0}}
+{"batch":9,"loaded":{"matches":100,"fds":816,"rss_kib":15700,"peak_kib":15700,"write_bytes":0,"opened":50},"cleared":{"matches":0,"fds":699,"rss_kib":15708,"peak_kib":15708,"write_bytes":0}}
+{"batch":10,"loaded":{"matches":100,"fds":799,"rss_kib":15728,"peak_kib":15728,"write_bytes":0,"opened":50},"cleared":{"matches":0,"fds":697,"rss_kib":15732,"peak_kib":15732,"write_bytes":0}}
+{"completed":true,"children":500,"cycles":100,"seconds":39,"exit_code":0}

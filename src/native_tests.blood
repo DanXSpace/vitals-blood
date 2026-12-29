@@ -129,3 +129,18 @@ test "proc counters reject malformed digits and overflowing totals"{
     assert byte_total("read_bytes: 18446744073709551616\nwrite_bytes: 0\n")==std.u64.MAX
     assert byte_total("read_bytes: 0\nwrite_bytes: 0")==0
 }
+
+test "the matched monospace face survives scale changes and is released on reload"{
+    provide {Desktop}{
+        let ctx=Live{}
+        for i in 0..2{
+            ctx.face=monospace()
+            assert ctx.face!=0
+            let face=ctx.face
+            free_scaled_fonts(mut ctx)
+            assert ctx.face==face&&Desktop.face_status(face)==0
+            free_fonts(mut ctx)
+            assert ctx.face==0&&ctx.fonts.is_empty()
+        }
+    }
+}

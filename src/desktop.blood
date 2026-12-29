@@ -1,5 +1,16 @@
 namespace vitals
 extern service Desktop {
+    fn config()->u64="FcInitLoadConfigAndFonts"
+    fn destroy_config(config:u64)="FcConfigDestroy"
+    fn pattern(name:std.ffi.CStr)->u64="FcNameParse"
+    fn destroy_pattern(pattern:u64)="FcPatternDestroy"
+    fn substitute(config:u64,pattern:u64,kind:i32)->i32="FcConfigSubstitute"
+    fn defaults(config:u64,pattern:u64)="FcConfigSetDefaultSubstitute"
+    fn match_font(config:u64,pattern:u64,@ptr mut result:[i32])->u64="FcFontMatch"
+    fn face(pattern:u64)->u64="cairo_ft_font_face_create_for_pattern"
+    fn face_status(face:u64)->i32="cairo_font_face_status"
+    fn use_face(cr:u64,face:u64)="cairo_set_font_face"
+    fn free_face(face:u64)="cairo_font_face_destroy"
     fn load_png(@ptr path:[u8])->u64="cairo_image_surface_create_from_png"
     fn surface_status(image:u64)->i32="cairo_surface_status"
     fn image_width(image:u64)->i32="cairo_image_surface_get_width"
@@ -8,7 +19,6 @@ extern service Desktop {
     fn restore(cr:u64)="cairo_restore"
     fn translate(cr:u64,x:f64,y:f64)="cairo_translate"
     fn source(cr:u64,image:u64,x:f64,y:f64)="cairo_set_source_surface"
-    fn reload()->i32="FcInitReinitialize"
     fn flush(image:u64)="cairo_surface_flush"
     fn clip(cr:u64)="cairo_clip"
     fn power(v:f64,e:f64)->f64="pow"
@@ -222,6 +232,29 @@ fn contrast(mut colours:Vec<u64>) needs {Desktop}{
     }
 }
 fn free_fonts(mut ctx:Live) needs {Desktop}{
+    free_scaled_fonts(mut ctx)
+    if ctx.face!=0{Desktop.free_face(ctx.face);ctx.face=0}
+}
+fn free_scaled_fonts(mut ctx:Live) needs {Desktop}{
     for font in ctx.fonts{if font!=0{Desktop.free_font(font)}}
     ctx.fonts.clear()
+}
+
+// Keep the resolved face, releasing the index of all installed fonts.
+fn monospace()->u64 needs {Desktop}{
+    let config=Desktop.config()
+    if config==0{return 0}
+    defer Desktop.destroy_config(config)
+    let request=Desktop.pattern(c"monospace")
+    if request==0{return 0}
+    defer Desktop.destroy_pattern(request)
+    if Desktop.substitute(config,request,0)==0{return 0}
+    Desktop.defaults(config,request)
+    let result:Vec<i32> = [0]
+    let pattern=Desktop.match_font(config,request,mut result)
+    if pattern==0{return 0}
+    defer Desktop.destroy_pattern(pattern)
+    let face=Desktop.face(pattern)
+    if Desktop.face_status(face)!=0{Desktop.free_face(face);return 0}
+    face
 }

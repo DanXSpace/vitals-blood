@@ -60,7 +60,7 @@ fn execute(a:Vec<str>) needs {OS,std.sys.Env,std.sys.Process,std.sys.Stdio,std.s
     if a.len()>0&&a[0]=="gio"{let _=run(".",["gio","launch","/usr/share/applications/vitals-blood.desktop"]);pause(10000);return}
     if std.sys.Fs.exists("main.blood")?&&std.sys.Fs.exists("../src/package.blood")?{assert OS.cd(z(".."))==0}
     if a.is_empty()||a[0]=="help"{
-        std.sys.Stdio.eprintln("Commands: build check clean test smoke privacy memory idle endurance churn validate native present reference hardware pressure record package release lifecycle clean-root aur install remove")
+        std.sys.Stdio.eprintln("Commands: build check clean test smoke privacy memory idle endurance churn validate native present btop reference hardware pressure record package release lifecycle clean-root aur install remove")
         return
     }
     assert std.sys.Fs.exists("src/package.blood")?&&std.sys.Fs.exists("tools/package.blood")?
@@ -87,6 +87,12 @@ fn execute(a:Vec<str>) needs {OS,std.sys.Env,std.sys.Process,std.sys.Stdio,std.s
 }
 fn task(a:Vec<str>,tmp:str) needs {OS,std.sys.Env,std.sys.Process,std.sys.Stdio,std.sys.Fs} fails {std.sys.IoError}{
     if a[0]=="native"{native(tmp,a)?;return}
+    if a[0]=="btop"{
+        let seconds=if a.len()>1{num(a[1])}else{180u64}
+        assert seconds>0
+        desktop(tmp,"btop","",seconds,1)?
+        return
+    }
     if a[0]=="reference"{desktop(tmp,"reference",run(".",["realpath",a[1].clone()]).trim().clone(),if a.len()>2{num(a[2])}else{20u64},1)?;return}
     if a[0]=="validate"{validate(a);return}
     if a[0]=="present"{present(tmp)?;return}

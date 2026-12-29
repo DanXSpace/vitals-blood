@@ -40,7 +40,8 @@ fn session(move config:Config,window:u64,mut screen:Screen,lock:std.sync.Mutex<D
                 dirty=true
             }
             let font=modified(font_config)
-            if font!=font_stamp&&Desktop.reload()!=0{
+            if font!=font_stamp{
+                free_fonts(mut ctx)
                 font_stamp=font
                 ctx.scale_x=0.0
                 for b in mut screen.buffers{b.prev.clear()}

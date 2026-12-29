@@ -105,7 +105,7 @@ fn render(mut ctx:Live,mut app:App,mut screen:Screen) ->bool needs {Desktop,Wayl
     let ops=Vec.new<Paint>()
     draw(mut ops,ctx,mut app)
     cache_icons(mut ctx,ops)
-    if !render_pixels(mut ctx,mut screen.buffers[index],move ops,zoom,2097152){return false}
+    if !render_pixels(mut ctx,mut screen.buffers[index],move ops,zoom,524288){return false}
     if screen.ack!=0{Wayland.release(screen.ack);screen.ack=0}
     if app.mode==.Inspect||app.mode==.Confirm{
         ctx.seen=false

@@ -60,3 +60,41 @@ fn reference(d:Display,usr:str,seconds:u64) needs {OS,std.sys.Fs,std.sys.Process
         std.sys.Stdio.write_out("{\"label\":\"$label\",\"elapsed\":${dt.to_f64()/1000000000.0},\"threads_cpu_pct\":$pct,\"rss_kib\":[$rss,$mem],\"processes\":[${std.json.encode(names)},${std.json.encode(after)}]}\n")?
     }
 }
+
+// Measure btop inside a real terminal. Keep their costs separate so an
+// existing terminal and a dedicated window can both be compared with Vitals.
+fn compare_btop(d:Display,seconds:u64) needs {OS,std.sys.Fs,std.sys.Process,std.sys.Stdio} fails {std.sys.IoError}{
+    for label in ["vitals-blood","btop","btop-1000"]{
+        let home="${d.dir}/$label"
+        std.sys.Fs.make_dir_all(home)?
+        let env=plus(d.env,["HOME=$home","XDG_CONFIG_HOME=$home","XDG_CACHE_HOME=$home"])
+        let terminal=label!="vitals-blood"
+        let cmd:Vec<str> = if terminal{["setpriv","--no-new-privs","foot","-d","error","btop"]}else{["build/vitals-blood"]}
+        if label=="btop-1000"{cmd=plus(cmd,["--update","1000"])}
+        let pid=launch(plus(env,cmd),"/dev/null")
+        defer finish(pid,true)
+        pause(3000)
+        let size=query(d,"get_tree","..|objects|select(.pid==$pid)|.rect|[.width,.height]|@tsv")?
+        assert std.text.join(words(size),"x")=="1024x720"
+        let app=pid
+        if terminal{
+            let children=words(read("/proc/$pid/task/$pid/children"))
+            assert children.len()==1
+            app=num(children[0]).to_i32()
+            assert read("/proc/$app/comm").trim()=="btop"
+        }
+        let before=observe(app)?
+        let host=observe(pid)?
+        pause(seconds*1000)
+        let after=observe(app)?
+        let end=observe(pid)?
+        assert before.tids==after.tids&&after.cpu>before.cpu&&host.tids==end.tids
+        let dt=(after.at-before.at).to_f64()
+        let cpu=100.0*(after.cpu-before.cpu).to_f64()/dt
+        let extra=if terminal{100.0*(end.cpu-host.cpu).to_f64()/(end.at-host.at).to_f64()}else{0.0}
+        let mem=if terminal{end.rss}else{0u64}
+        std.sys.Stdio.write_out("{\"app\":\"$label\",\"seconds\":${dt/1000000000.0},\"cpu_pct\":$cpu,\"rss_kib\":${after.rss},\"high_water_kib\":${after.peak},\"terminal_cpu_pct\":$extra,\"terminal_rss_kib\":$mem}\n")?
+        change(d,"[pid=$pid] kill")
+        pause(300)
+    }
+}

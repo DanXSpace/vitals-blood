@@ -46,7 +46,7 @@ struct Delivery {
 struct Live {
     tasks:Vec<Process> = [],data:Metrics=Metrics{},history:Vec<Point> = [],head:u64=0,count:u64=0,capacity:u64=0,
     period:u64=1000,span:u64=900000,window:u64=0,cr:u64=0,width:u64=0,height:u64=0,
-    icons:Map<str,u64> = Map.new<str,u64>(),fonts:Vec<u64> = [],scale_x:f64=0.0,scale_y:f64=0.0,input:str="",seen:bool=false,palette:Vec<u64> = []
+    icons:Map<str,u64> = Map.new<str,u64>(),face:u64=0,fonts:Vec<u64> = [],scale_x:f64=0.0,scale_y:f64=0.0,input:str="",seen:bool=false,palette:Vec<u64> = []
 }
 fn append_point(mut ctx:Live,move point:Point){
     // The worker may coalesce a deadline up to 10 ms early. Allow for

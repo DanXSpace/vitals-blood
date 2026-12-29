@@ -1,0 +1,3 @@
+{"app":"vitals-blood","seconds":180.001864977,"cpu_pct":0.3845063466917059,"rss_kib":16000,"high_water_kib":16000,"terminal_cpu_pct":0.0,"terminal_rss_kib":0}
+{"app":"btop","seconds":180.000905827,"cpu_pct":0.3075982253845683,"rss_kib":12488,"high_water_kib":12488,"terminal_cpu_pct":0.2354714751278597,"terminal_rss_kib":24540}
+{"app":"btop-1000","seconds":180.000863401,"cpu_pct":0.5605578556321494,"rss_kib":12520,"high_water_kib":12520,"terminal_cpu_pct":0.4152900735462325,"terminal_rss_kib":24760}

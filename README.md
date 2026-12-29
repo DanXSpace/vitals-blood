@@ -18,7 +18,7 @@ Vitals follows your Omarchy palette and monospace font. It keeps history in memo
 
 Use a normal user account in a Wayland session. Install [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25) and put `blood` on your `PATH`. The official compiler requires an x86-64-v3 build machine. The resulting executable targets baseline x86-64.
 
-On Arch, the build tools are Git, Clang, Coreutils and Binutils. Runtime dependencies are `glibc`, `sdl3`, `cairo`, `fontconfig`, `wayland`, `json-c`, `libxkbcommon` and a TrueType font. Use a kernel with pidfd support.
+On Arch, the build tools are Git, Clang, Coreutils and Binutils. Runtime dependencies are `glibc`, `sdl3`, `cairo`, `fontconfig` (2.17 or newer), `wayland`, `json-c`, `libxkbcommon` and a TrueType font. Use a kernel with pidfd support.
 
 ```sh
 git clone https://github.com/DanXSpace/vitals-blood.git

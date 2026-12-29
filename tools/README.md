@@ -15,6 +15,7 @@ Run `blood run -- COMMAND` in this directory with Blood 0.0.25. For repeated wor
 | `validate LOG [CHURN [EXIT [BINARY]]]` | Verify JSONL identity, duration, shutdown and limits. Requires eight hours or 92 minutes with a separate churn log. EXIT supplies an external shutdown record for an early close. |
 | `native [visible] [hidden] [runs] [interval] [binary]` | Open a temporary Hyprland tile, measure it, move it to an unused workspace and close it. Defaults to 15 and 12 seconds with two-second sampling. Requires hyprctl and jq. |
 | `present` | Check a probe window with Wayland presentation feedback. Set PRESENT_RESIZE=1 for Hyprland resizing. Set PRESENT_COLD=1 and PRESENT_PAIRS=1 for a private cold and warm pair using fincore. |
+| `btop [seconds]` | Compare Vitals with btop at its default interval and at 1000 ms in separate 1024 × 720 windows in private Sway. Measures Foot separately. Requires btop, Foot, setpriv and jq. Defaults to 180 seconds per window after three seconds of warm-up. |
 | `reference USR [seconds]` | Compare Mission Center, Vitals and btop in private Sway. Supply an extracted Mission Center usr directory. Uses bubblewrap, dbus-run-session, glib-compile-schemas and a drained pseudoterminal. Defaults to 20 seconds per program. |
 | `record [seconds]` | Write aggregate CPU, pressure and available memory to CSV. Defaults to 90 seconds. |
 | `pressure` | Record all 311 samples in a disposable KVM guest. The pressure load runs only in the guest. |
