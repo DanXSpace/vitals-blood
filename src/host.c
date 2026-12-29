@@ -1291,11 +1291,18 @@ U vt_event(U timeout_ms) {
       return 0;
     if (wl_display_get_error(host.display))
       return 1;
+    if (wl_display_prepare_read(host.display) != 0) {
+      if (wl_display_dispatch_pending(host.display) < 0)
+        return 1;
+      continue;
+    }
     struct pollfd fds[2] = {{wl_display_get_fd(host.display), POLLIN, 0},
                             {vt_ready_fd ? vt_ready_fd() : -1, POLLIN, 0}};
     if (wl_display_flush(host.display) < 0) {
-      if (errno != EAGAIN)
+      if (errno != EAGAIN) {
+        wl_display_cancel_read(host.display);
         return 1;
+      }
       fds[0].events |= POLLOUT;
     }
     U next = deadline < host.theme_check ? deadline : host.theme_check;
@@ -1303,13 +1310,27 @@ U vt_event(U timeout_ms) {
       next = now + 16;
     nfds_t nfds = fds[1].fd >= 0 ? 2 : 1;
     int res = poll(fds, nfds, (int)(next - now));
-    if (res < 0 && errno != EINTR)
+    int err = res < 0 ? errno : 0;
+    if (res > 0 && (fds[0].revents & POLLIN)) {
+      if (wl_display_read_events(host.display) < 0)
+        return 1;
+      if (wl_display_dispatch_pending(host.display) < 0)
+        return 1;
+    } else {
+      wl_display_cancel_read(host.display);
+    }
+    if (res < 0 && err != EINTR)
       return 1;
-    if (fds[0].revents & (POLLERR | POLLHUP | POLLNVAL))
+    if (res > 0 && (fds[0].revents & (POLLERR | POLLHUP | POLLNVAL)))
       return 1;
-    if (nfds == 2 && (fds[1].revents & POLLIN)) {
+    if (res > 0 && nfds == 2 && (fds[1].revents & POLLIN)) {
       if (vt_ready_ack)
         vt_ready_ack();
+      while (SDL_PollEvent(&e)) {
+        U code = translate(e);
+        if (code)
+          return code;
+      }
       return 0;
     }
   }
