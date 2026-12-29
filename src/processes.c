@@ -416,7 +416,7 @@ static void users(Row *rows, unsigned n) {
         }
       }
     }
-    if (user_filled < 64) {
+    if ((!have_passwd || fp) && user_filled < 64) {
       user_cache[user_filled].uid = p->uid;
       memcpy(user_cache[user_filled++].name, p->user, sizeof p->user);
     }

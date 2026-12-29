@@ -3,6 +3,7 @@ from ctypes import CDLL, c_uint64, c_void_p, c_size_t, create_string_buffer
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import os
+import shutil
 import subprocess
 
 project = Path(__file__).resolve().parents[1]
@@ -318,6 +319,80 @@ with TemporaryDirectory() as prod_dir:
     data("proc/diskstats", "8 0 sda 10 0 102 0 10 0 100 0 0 0 0 0 0 0 0 0 0")
     psample(15000)
     assert pget(23) == 1024
+
+    for child in list(Path("sys/class/hwmon").iterdir()):
+        shutil.rmtree(child)
+    for child in list(Path("sys/class/drm").iterdir()):
+        shutil.rmtree(child)
+    h1 = "sys/class/hwmon/hwmon1/"
+    data(h1 + "name", "k10temp")
+    data(h1 + "temp1_input", 96000)
+    c1 = Path(h1 + "temp1_crit")
+    data(h1 + "temp1_crit", 90000)
+    c1.chmod(0)
+    psample(20000, 1)
+    assert pget(21) == NA
+    c1.chmod(0o444)
+    psample(22000)
+    assert pget(21) == 2
+
+    c1.chmod(0o644)
+    data(h1 + "temp1_crit", 120000)
+    psample(24000)
+    assert pget(21) == 0
+    data(h1 + "temp2_input", 102000)
+    data(h1 + "temp2_crit", 100000)
+    psample(26000)
+    assert pget(21) == 2
+
+    h2 = "sys/class/hwmon/hwmon2/"
+    data(h1 + "temp2_input", 40000)
+    psample(28000)
+    assert pget(21) == 0
+    data(h2 + "name", "nvme")
+    data(h2 + "temp1_input", 95000)
+    data(h2 + "temp1_crit", 90000)
+    os.utime("sys/class/hwmon", (1, 1))
+    psample(30000)
+    assert pget(21) == 2
+
+    for child in list(Path("sys/class/hwmon").iterdir()):
+        shutil.rmtree(child)
+    data("sys/class/hwmon/hwmon0/name", "amdgpu")
+    data("sys/class/hwmon/hwmon0/device/power/runtime_status", "active")
+    data("sys/class/hwmon/hwmon0/temp1_input", 60000)
+    data("sys/class/hwmon/hwmon1/name", "amdgpu")
+    data("sys/class/hwmon/hwmon1/device/power/runtime_status", "active")
+    data("sys/class/hwmon/hwmon1/temp1_input", 40000)
+    psample(32000, 1)
+    first_temp = pget(16)
+    assert first_temp in (60, 40)
+    primary = "hwmon0" if first_temp == 60 else "hwmon1"
+    other_temp = 40 if first_temp == 60 else 60
+    data(f"sys/class/hwmon/{primary}/device/power/runtime_status", "suspended")
+    psample(34000)
+    assert pget(16) == other_temp
+
+    data("sys/class/drm/card0/device/vendor", "0x1002")
+    data("sys/class/drm/card0/device/gpu_busy_percent", 10)
+    data("sys/class/drm/card1/device/vendor", "0x1002")
+    data("sys/class/drm/card1/device/gpu_busy_percent", 75)
+    psample(36000, 1)
+    first_gpu = pget(2)
+    assert first_gpu in (10, 75)
+    first_card = "card0" if first_gpu == 10 else "card1"
+    other_gpu = 75 if first_gpu == 10 else 10
+    Path(f"sys/class/drm/{first_card}/device/vendor").chmod(0)
+    psample(37000, 1)
+    assert pget(2) == other_gpu
+    Path(f"sys/class/drm/{first_card}/device/vendor").chmod(0o444)
+    os.utime("sys/class/drm", (1, 1))
+    psample(38000)
+    assert pget(2) == first_gpu
+    shutil.rmtree(f"sys/class/drm/{first_card}")
+    os.utime("sys/class/drm", (1, 1))
+    psample(39000)
+    assert pget(2) == other_gpu
 
     pm.metrics_shutdown()
     assert len(os.listdir("/proc/self/fd")) <= fd_before

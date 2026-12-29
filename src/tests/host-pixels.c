@@ -96,14 +96,13 @@ int main(int argc, char **argv) {
 
     for (int i = 0; i < 2; i++) {
       window(&host.frames[i], 1261, 1390);
-      int rows = BAND_BYTES / (1261 * 4);
-      int mrows = ((int)((MAP_BUDGET / 2) / ((size_t)1261 * 4)) / rows) * rows;
-      size_t map_sz = (size_t)mrows * 1261 * 4;
-      host.frames[i].pixels = mmap(NULL, map_sz, PROT_READ | PROT_WRITE,
-                                   MAP_SHARED, host.frames[i].fd, 0);
-      assert(host.frames[i].pixels != MAP_FAILED);
-      host.frames[i].map_size = map_sz;
-      host.frames[i].map_rows = mrows;
+      size_t mbytes = 250 * 1261 * 4;
+      void *p = mmap(NULL, mbytes, PROT_READ | PROT_WRITE, MAP_SHARED,
+                     host.frames[i].fd, 0);
+      assert(p != MAP_FAILED);
+      host.frames[i].pixels = p;
+      host.frames[i].map_size = mbytes;
+      host.frames[i].map_rows = 250;
     }
     for (int tick = 0; tick < 8; tick++) {
       Frame *f = &host.frames[tick % 2];
@@ -117,7 +116,7 @@ int main(int argc, char **argv) {
       verify(f, &frames[2]);
     }
     for (int i = 0; i < 2; i++) {
-      munmap(host.frames[i].pixels, host.frames[i].map_size);
+      unmap_frame(&host.frames[i]);
       free(host.frames[i].ops);
       free(host.frames[i].data);
       close(host.frames[i].fd);
