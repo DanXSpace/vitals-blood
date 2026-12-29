@@ -12,7 +12,7 @@ Vitals is a keyboard-driven system monitor built with [Blood](https://buildwithb
 
 Vitals follows your Omarchy palette and monospace font. It keeps history in memory and stops collecting when you close the window. It needs no daemon, account or upload.
 
-> **Release status** · This is the 1.0 release candidate. No stable release or AUR package has been published yet. Visible idle CPU averaged 0.420% of one core across five one-minute windows (0.407% to 0.443%) and measured 0.392% on native Hyprland, meeting the 0.5% target at default sampling cadences. See the [measurements and limitations](docs/validation.md).
+> **Development build** · All application source is now Blood. The [migration notes](docs/blood-migration.md) describe the native dependencies, tests and remaining release checks. The [RC6 results](docs/validation.md) describe the earlier implementation.
 
 ## Build and run on Omarchy
 
@@ -78,10 +78,10 @@ sort_by = "cpu"
 
 ## Verification and limits
 
-`make test` uses Python 3, Blood and C fixtures. `make smoke` opens temporary windows and switches focus between test windows. `make present` requires wayland-protocols and a compositor supporting presentation feedback. See the [verification report](docs/validation.md) for measurement instructions. Hardware coverage depends on readable procfs, sysfs and hwmon data. GPU support targets the first awake AMD device. Intel and NVIDIA GPU telemetry is outside this release. Cairo controls currently lack a screen-reader accessibility tree. No X11 backend.
+`make test` runs Blood tests and Python 3 integration drivers. `make smoke` opens temporary windows and switches focus between test windows. `make present` requires wayland-protocols and a compositor supporting presentation feedback. See the [verification report](docs/validation.md) for measurement instructions. Hardware coverage depends on readable procfs, sysfs and hwmon data. GPU support targets the first awake AMD device. Intel and NVIDIA GPU telemetry is outside this release. Cairo controls currently lack a screen-reader accessibility tree. No X11 backend.
 
 ## Inside Vitals
 
-[Blood](src/main.blood) handles navigation, filters, warnings and layout. The C adapters [sample Linux counters](src/metrics.c), [map processes to windows](src/processes.c) and [draw the Wayland interface](src/host.c). See the [design decisions](docs/adr), [glossary](GLOSSARY.md) and [review findings](docs/interrogate.md).
+The [application](src/main.blood), [sampling worker](src/sampler.blood), [Linux collectors](src/metrics.blood), [process controls](src/processes.blood), [Hyprland integration](src/hyprland.blood) and [Wayland renderer](src/wayland.blood) are written in Blood. Blood calls installed system libraries through its foreign function interface. Python and shell scripts support verification and packaging. Neither is needed to run Vitals.
 
 Released under the [MIT licence](LICENSE).

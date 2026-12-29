@@ -3,7 +3,7 @@ export PATH=/usr/bin HOME=/run/test XDG_RUNTIME_DIR=/run/test
 export WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 XDG_CURRENT_DESKTOP=sway
 cd /run/test
 ulimit -n 4096
-verify-battery
+CHECK_BATTERY=1 proc-bench
 printf 'swaybg_command -\nxwayland disable\ndefault_border none\noutput * mode 1024x720\n' >config
 sway --unsupported-gpu -c /run/test/config &
 sleep 2

@@ -1,0 +1,8 @@
+Package {
+    name:"guest"
+    entry:"guest.main"
+    toolchain:"0.0.25"
+    ffi:.Some{value:Ffi{
+        symbols:["getpid","getppid","mount","mkdir","chmod","chown","setgid","setuid","fork","execv","strdup","waitpid","reboot","prctl","pause","sleep","usleep","_exit","puts","fflush","swapon","kill","clock_gettime","mmap","memset","open","pread","write","close"]
+    }}
+}

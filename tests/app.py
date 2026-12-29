@@ -4,11 +4,8 @@ import tempfile,subprocess,shutil,os
 root=Path(__file__).resolve().parents[1]
 with tempfile.TemporaryDirectory() as tmp:
     d=Path(tmp)
-    for f in (root/'src').glob('*.blood'):shutil.copy(f,d/f.name)
-    p=d/'package.blood'
-    p.write_text(p.read_text().replace('"host.c", "processes.c", "metrics.c", "sampler.c"','"fixture.c"'))
-    shutil.copy(root/'tests/fixture.c',d)
-    subprocess.run(['blood','build','--release','--opt','z','-o','probe'],cwd=d,check=True)
+    import fixture
+    fixture.build(root,d)
     def run(keys,w=1040,h=720,**options):
         out=subprocess.check_output([str(d/'probe'),','.join(str(x) for x in keys)],cwd=d,timeout=6,
              env=dict(os.environ,XDG_CONFIG_HOME=tmp,EVENTS=','.join(map(str,keys)),WIDTH=str(w),HEIGHT=str(h),**options),text=True)

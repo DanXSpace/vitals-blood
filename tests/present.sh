@@ -1,24 +1,16 @@
 #!/bin/sh
-# Run inside an active Wayland session. Keep the window visible throughout.
 set -eu
 cd "$(dirname "$0")/.."
 dir=$(mktemp -d)
 trap 'rm -r "$dir"' EXIT
 xml=$(pkg-config --variable=pkgdatadir wayland-protocols)/stable/presentation-time/presentation-time.xml
-wayland-scanner client-header "$xml" "$dir/presentation.h"
-wayland-scanner private-code "$xml" "$dir/presentation.inc"
-cp ./*.h "$dir"
-cp host.c "$dir/native.inc"
-cp tests/host-present.c "$dir/host.c"
-if [ "${1:-}" = "--app" ];then
-  cp ./*.blood "$dir"
-  for source in ./*.c;do
-    if [ "$source" != ./host.c ];then cp "$source" "$dir";fi
-  done
-  (cd "$dir" && BLOOD_CPU=generic blood build --release --opt 3 -o probe)
-else
-  cc -Wall -Wextra -Werror -O2 -DHOST_ONLY "$dir/host.c" -lSDL3 -lcairo -lfontconfig -lwayland-client -lm -o "$dir/probe"
-fi
+wayland-scanner public-code "$xml" "$dir/protocol.c"
+cc -shared -fPIC "$dir/protocol.c" -lwayland-client -o "$dir/protocol.so"
+export PROTOCOL_LIB="$dir/protocol.so"
+python3 tests/instrument.py "$dir"
+(cd "$dir" && BLOOD_CPU=generic blood build --release --opt 3 -o probe)
+if [ "${PRESENT_BUILD_ONLY:-}" = 1 ]; then exit 0; fi
+cd src
 python3 - "$dir/probe" <<'PY'
 import os, subprocess, sys, time
 probe=sys.argv[1]

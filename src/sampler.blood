@@ -1,0 +1,169 @@
+namespace vitals
+
+@repr(C) struct Timespec {sec:u64=0,ns:u64=0}
+@repr(C) struct PollFd {fd:i32,events:i16=1,revents:i16=0}
+shareable extern service Kernel {
+    fn clock(id:i32,mut t:Timespec)->i32 = "clock_gettime"
+    fn event(value:u32,flags:i32)->i32 = "eventfd"
+    fn wait_two(mut pair:PollPair,count:u64,timeout:i32)->i32="poll"
+    fn wait(mut p:PollFd,count:u64,timeout:i32)->i32 = "poll"
+    fn notify(fd:i32,@ptr value:[u64],bytes:u64)->i64 = "write"
+    fn take(fd:i32,@ptr mut value:[u64],bytes:u64)->i64 = "read"
+    fn close(fd:i32)->i32 = "close"
+    fn uid()->u32 = "getuid"
+    fn pid()->i32 = "getpid"
+    fn limit(resource:i32,@ptr mut out:[u64])->i32="getrlimit"
+    fn names(fd:i32,@ptr mut buf:[u8],size:u64)->i64="getdents64"
+    fn stats(@ptr name:[u8],@ptr mut data:[u64])->i32 = "stat"
+    fn capacity(@ptr name:[u8],@ptr mut data:[u64])->i32 = "statvfs"
+    fn pin(pid:i32,flags:u32)->i32 = "pidfd_open"
+    fn signal(fd:i32,sig:i32,info:u64,flags:u32)->i32 = "pidfd_send_signal"
+    fn link(@ptr path:[u8],@ptr mut data:[u8],n:u64)->i64 = "readlink"
+    fn open(@ptr path:[u8],flags:i32)->i32 = "open"
+    fn pread(fd:i32,@ptr mut buf:[u8],n:u64,offset:i64)->i64 = "pread"
+}
+fn now(id:i32)->u64 needs {Kernel}{
+    let t=Timespec{}
+    if Kernel.clock(id,mut t)!=0{return 0}
+    t.sec*1000+t.ns/1000000
+}
+fn close_fd(fd:i32) needs {Kernel}{if fd>=0{let _=Kernel.close(fd)}}
+fn wake(fd:i32) needs {Kernel}{
+    let one:Vec<u64> = [1]
+    let _=Kernel.notify(fd,one,8)
+}
+fn drain(fd:i32) needs {Kernel}{
+    let buf:Vec<u64> = [0]
+    let _=Kernel.take(fd,mut buf,8)
+}
+
+struct Point {at:u64,values:Vec<u64>,mount:str,alarm:str,sensor:str}
+struct Delivery {
+    visible:bool=true,quit:bool=false,points:Vec<Point> = [],next:u64=0,
+    scan:bool=false,tasks:Vec<Process> = [],data:Metrics=Metrics{}
+}
+struct Live {
+    tasks:Vec<Process> = [],data:Metrics=Metrics{},history:Vec<Point> = [],head:u64=0,count:u64=0,
+    period:u64=1000,span:u64=900000,window:u64=0,cr:u64=0,width:u64=0,height:u64=0,
+    icons:Map<str,u64> = Map.new<str,u64>(),fonts:Vec<u64> = [],scale_x:f64=0.0,scale_y:f64=0.0,input:str="",seen:bool=false,palette:Vec<u64> = []
+}
+fn append_point(mut ctx:Live,move point:Point){
+    let stamp=point.at
+    if ctx.history.len()<3602{ctx.history.push(move point)}
+    else{ctx.history[ctx.head]=move point}
+    ctx.head=(ctx.head+1)%3602
+    ctx.count=lo(3602,ctx.count+1)
+    while ctx.count>0 && sub(stamp,ctx.history[(ctx.head+3602-ctx.count)%3602].at)>ctx.span{ctx.count-=1}
+}
+fn acquire(mut ctx:Live,lock:std.sync.Mutex<Delivery>)->u64{
+    let pending=lock.with {mut d =>
+        let result=Delivery{visible:d.visible,quit:d.quit}
+        std.mem.replace(mut d,move result)
+    }
+    let update:u64=0
+    if pending.scan{ctx.tasks=move pending.tasks;update=2}
+    if !pending.points.is_empty(){
+        ctx.data=move pending.data
+        update=hi(update,1)
+        if pending.next==0{for p in move pending.points{append_point(mut ctx,move p)}}
+        else{
+            for j in 0..3602{append_point(mut ctx,pending.points[(pending.next+j)%3602].clone())}
+        }
+    }
+    update
+}
+fn back(ctx:Live,n:u64)->u64{(ctx.head+3601-n)%3602}
+fn sample(ctx:Live,n:u64,k:u64)->u64{
+    if n>=ctx.count{return if k==99{0}else{std.u64.MAX}}
+    let p=ctx.history[back(ctx,n)]
+    if k==99{return p.at}
+    if k<p.values.len(){p.values[k]}else{std.u64.MAX}
+}
+fn sample_label(ctx:Live,n:u64,k:u64)->str{
+    if n>=ctx.count{return ""}
+    let p=ctx.history[back(ctx,n)]
+    if k==20{p.mount.clone()}else if k==21{p.alarm.clone()}else{p.sensor.clone()}
+}
+fn recent(ctx:Live,k:u64,seconds:u64)->u64{
+    let epoch=sample(ctx,0,99)
+    if seconds>900||epoch<seconds*1000{return std.u64.MAX}
+    let t=epoch-seconds*1000
+    let l:u64=0
+    let r=ctx.count
+    while l<r{
+        let m=(l+r)/2
+        if sample(ctx,m,99)>t{l=m+1}else{r=m}
+    }
+    if l>0 && (l==ctx.count || sample(ctx,l-1,99)-t<t-sample(ctx,l,99)){l-=1}
+    let stamp=sample(ctx,l,99)
+    if hi(t,stamp)-lo(t,stamp)>ctx.period/2+80{return std.u64.MAX}
+    sample(ctx,l,k)
+}
+fn worker(socket:str,lock:std.sync.Mutex<Delivery>,period:u64,control:i32,ready:i32) needs {Kernel,std.sys.Fs,Ipc}{
+    let due:u64=0
+    let scan:u64=0
+    let last:u64=0
+    let awake:u64=0
+    let visible=true
+    let stream=Stream{}
+    defer {close_fd(stream.fd)}
+    let changed=false
+    let last_scan:u64=0
+    let counters=Counters{}
+    let before=Previous{}
+    let handles=Handles{}
+    defer clear_handles(mut handles)
+    loop{
+        let (quit,active)=lock.with {mut d=>(d.quit,d.visible)}
+        if quit{break}
+        let stamp=now(7)
+        if visible!=active{
+            visible=active
+            due=if active{0}else{stamp+15000}
+            scan=due
+            last=0;changed=false
+        }
+        let step=if active{period}else{15000}
+        let measure=stamp+10>=due
+        let refresh=stamp+10>=scan
+        let regular=refresh
+        if active&&changed&&stamp>=last_scan+250&&!regular{
+            changed=false;last_scan=stamp
+            refresh=windows(socket,false)!=before.clients
+        }
+        if measure||refresh{
+            let data=Metrics{}
+            let tasks=Vec.new<Process>()
+            if measure{
+                let clock=now(1)
+                let reset=last==0||sub(stamp,last)>sub(clock,awake)+10||sub(stamp,last)>step*2+100
+                if reset{counters=Counters{};before=Previous{}}
+                data=collect_metrics(mut counters,stamp)
+                awake=clock;last=stamp;due=stamp+step
+            }
+            if refresh{
+                tasks=scan_tasks(socket,mut handles,mut before,stamp)
+                last_scan=stamp;changed=false
+                scan=stamp+if active{2000}else{15000}
+                if !regular&&!measure&&period==1000{scan=due+period}
+            }
+            lock.with {mut d=>
+                if measure{
+                    let point=Point{at:stamp,values:data.values.clone(),mount:data.mount.clone(),alarm:data.alarm.clone(),sensor:data.sensor.clone()}
+                    if d.points.len()<3602{d.points.push(move point)}
+                    else{d.points[d.next]=move point;d.next=(d.next+1)%3602}
+                    d.data=move data
+                }
+                if refresh{d.tasks=move tasks;d.scan=true}
+            }
+            wake(ready)
+        }
+        if active{listen_events(mut stream,socket)}
+        let pair=PollPair{display:PollFd{fd:control},ready:PollFd{fd:if active{stream.fd}else{-1}}}
+        let until=if changed&&active{lo(lo(due,scan),last_scan+250)}else{lo(due,scan)}
+        if Kernel.wait_two(mut pair,2,lo(15000,sub(until,now(7))).to_i32())>0{
+            if pair.display.revents!=0{drain(control)}
+            if pair.ready.revents!=0&&read_events(mut stream){changed=true}
+        }
+    }
+}

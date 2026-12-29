@@ -1,0 +1,167 @@
+namespace vitals
+
+shareable extern service Ipc {
+    fn socket(domain:i32,kind:i32,protocol:i32)->i32="socket"
+    fn connect(fd:i32,@ptr addr:[u8],size:u32)->i32="connect"
+    fn peer(fd:i32,level:i32,opt:i32,@ptr mut buf:[u32],@ptr mut size:[u32])->i32="getsockopt"
+    fn timeout(fd:i32,level:i32,opt:i32,@ptr value:[u64],size:u32)->i32="setsockopt"
+    fn send(fd:i32,@ptr s:[u8],size:u64,flags:i32)->i64="send"
+    fn receive(fd:i32,@ptr mut data:[u8],size:u64,flags:i32)->i64="recv"
+    fn parse(@ptr data:[u8])->u64="json_tokener_parse"
+    fn release(obj:u64)->i32="json_object_put"
+    fn kind(obj:u64,kind:i32)->i32="json_object_is_type"
+    fn len(obj:u64)->u64="json_object_array_length"
+    fn at(obj:u64,i:u64)->u64="json_object_array_get_idx"
+    fn prop(obj:u64,key:std.ffi.CStr)->u64="json_object_object_get"
+    fn num(obj:u64)->i32="json_object_get_int"
+    fn string(obj:u64)->u64="json_object_get_string"
+    fn length(ptr:u64,n:u64)->u64="strnlen"
+    fn copy(@ptr mut dest:[u8],src:u64,n:u64)->u64="memcpy"
+    fn sleep(us:u32)->i32="usleep"
+}
+fn c_text(ptr:u64,max:u64)->str needs {Ipc}{
+    if ptr==0{return ""}
+    let n=Ipc.length(ptr,max)
+    if n==0{return ""}
+    let data=Vec.filled<u8>(n,0)
+    let _=Ipc.copy(mut data,ptr,n)
+    std.text.from_utf8(data) ?? "?"
+}
+fn socket_path()->str needs {std.sys.Env}{
+    let dir=std.os.env("XDG_RUNTIME_DIR") ?? ""
+    let sig=std.os.env("HYPRLAND_INSTANCE_SIGNATURE") ?? ""
+    if dir.is_empty()||sig.is_empty()||sig.contains("/"){return ""}
+    "$dir/hypr/$sig/.socket.sock"
+}
+fn session_socket(path:str)->i32 needs {Kernel,Ipc}{
+    if path.is_empty(){return -1}
+    if path.len()>=108{return -1}
+    let addr:Vec<u8> = [1,0]
+    for b in terminated(path){addr.push(b)}
+    let fd=Ipc.socket(1,0x80001,0)
+    if fd<0{return -1}
+    let timeout:Vec<u64> = [0,120000]
+    let cred=Vec.filled<u32>(3,0)
+    let size:Vec<u32> = [12]
+    if Ipc.timeout(fd,1,20,timeout,16)!=0||Ipc.timeout(fd,1,21,timeout,16)!=0||
+        Ipc.connect(fd,addr,addr.len().to_u32())!=0||Ipc.peer(fd,1,17,mut cred,mut size)!=0||
+        size[0]!=12||cred[1]!=Kernel.uid(){close_fd(fd);return -1}
+    fd
+}
+fn query(path:str,command:str)->Vec<u8> needs {Kernel,Ipc}{
+    let fd=session_socket(path)
+    if fd<0{return []}
+    defer close_fd(fd)
+    if Ipc.send(fd,command,command.len(),0x4000)!=command.len().to_i64(){return []}
+    let reply=Vec.new<u8>()
+    let data=Vec.filled<u8>(16384,0)
+    let deadline=now(1)+250
+    while reply.len()<4194304&&now(1)<deadline{
+        let n=Ipc.receive(fd,mut data,16384,0)
+        if n<0{return []}
+        if n==0{reply.push(0);return reply}
+        for i in 0..n.to_u64(){reply.push(data[i])}
+    }
+    []
+}
+fn valid_address(s:str)->bool{
+    if !s.starts_with("0x")||s.len()<3||s.len()>18{return false}
+    let nonzero=false
+    for i in 2..s.len(){
+        let b=s.byte(i)
+        if !(b>=48&&b<=57||b>=97&&b<=102||b>=65&&b<=70){return false}
+        if b!=48{nonzero=true}
+    }
+    nonzero
+}
+fn windows(path:str,active:bool)->Vec<Window> needs {Kernel,Ipc}{
+    let data=query(path,if active{"j/activewindow"}else{"j/clients"})
+    if data.is_empty(){return []}
+    let root=Ipc.parse(data)
+    if root==0{return []}
+    defer {let _=Ipc.release(root)}
+    if !active&&Ipc.kind(root,5)==0{return []}
+    let count=if active{1}else{Ipc.len(root)}
+    let out=Vec.new<Window>()
+    for i in 0..count{
+        let obj=if active{root}else{Ipc.at(root,i)}
+        if Ipc.kind(obj,4)==0{continue}
+        let pid=Ipc.num(Ipc.prop(obj,c"pid"))
+        let mapped=Ipc.prop(obj,c"mapped");let hidden=Ipc.prop(obj,c"hidden")
+        if pid<=1||Ipc.kind(mapped,1)==0||Ipc.kind(hidden,1)==0||Ipc.num(mapped)==0||Ipc.num(hidden)!=0{continue}
+        let workspace=Ipc.prop(obj,c"workspace")
+        if Ipc.kind(workspace,4)==0{continue}
+        let ws=Ipc.num(Ipc.prop(workspace,c"id"))
+        let address=c_text(Ipc.string(Ipc.prop(obj,c"address")),20)
+        if ws<=0||!valid_address(address){continue}
+        let title=c_text(Ipc.string(Ipc.prop(obj,c"title")),512)
+        let name=c_text(Ipc.string(Ipc.prop(obj,c"class")),128)
+        out.push(Window{pid:pid.to_u64(),ws:ws.to_u64(),address:move address,title:move title,name:move name})
+    }
+    out.sort_by(|a:Window,b:Window|->std.Ordering{
+        if a.ws<b.ws||a.ws==b.ws&&a.address<b.address{.Less}
+        else if a.ws==b.ws&&a.address==b.address{.Equal}else{.Greater}
+    })
+    out
+}
+fn has_window(w:Window,all:Vec<Window>)->bool{
+    for other in all{if w.address==other.address&&w.pid==other.pid&&w.ws==other.ws{return true}}
+    false
+}
+fn focus(tasks:Vec<Process>,w:Window)->(u64,str) needs {Kernel,Ipc,std.sys.Env,std.sys.Fs}{
+    if !has_window(w,windows(socket_path(),false)){return (0,"Window changed. Refresh.")}
+    let found=false
+    for owner in tasks{if !owner.group&&owner.pid==w.pid{found=same_task(owner);break}}
+    if !found{return (0,"Window owner changed")}
+    let reply=query(socket_path(),"dispatch hl.dsp.focus({ window = \"address:${w.address}\" })")
+    if reply.len()<2||reply[0]!=111||reply[1]!=107{return (0,"Focus request failed")}
+    for i in 0..4{
+        if has_window(w,windows(socket_path(),true)){return (1,"Focus verified")}
+        let _=Ipc.sleep(8000)
+    }
+    (0,"Focus unverified")
+}
+
+// Hyprland can split records at any byte. Keep only the prefix and focus ID.
+struct Stream {fd:i32= -1,line:Vec<u8> = [],last:str="",known:bool=false}
+fn listen_events(mut stream:Stream,path:str) needs {Kernel,Ipc}{
+    if stream.fd>=0||path.is_empty(){return}
+    let endpoint=path[0..path.len()-5].clone()
+    stream=Stream{fd:session_socket("${endpoint}2.sock")}
+}
+fn event_changed(mut stream:Stream,record:str)->bool{
+    let parts=record.split(">>")
+    let key=parts[0].clone()
+    if key=="activewindowv2"&&parts.len()>1{
+        let changed= !stream.known||stream.last!=parts[1]
+        stream.known=true;stream.last=parts[1].clone()
+        return changed
+    }
+    if key=="activewindow"{return !stream.known}
+    if key=="windowtitle"||key=="windowtitlev2"{return false}
+    key.contains("window")||key.contains("workspace")||key.contains("monitor")||
+        key.starts_with("focusedmon")||key.starts_with("activespecial")||key=="pin"||
+        key=="togglegroup"||key=="moveintogroup"||key=="moveoutofgroup"
+}
+fn decode_events(mut stream:Stream,bytes:[u8])->bool{
+    let changed=false
+    for b in bytes{
+        if b==10{
+            let record=std.text.from_utf8(stream.line) ?? ""
+            if event_changed(mut stream,record){changed=true}
+            stream.line.clear()
+        }else if stream.line.len()<80{stream.line.push(if b<128{b}else{63})}
+    }
+    changed
+}
+fn read_events(mut stream:Stream)->bool needs {Kernel,Ipc}{
+    let data=Vec.filled<u8>(8192,0)
+    let changed=false
+    for attempt in 0..16{
+        let n=Ipc.receive(stream.fd,mut data,8192,64)
+        if n<0{break}
+        if n==0{close_fd(stream.fd);stream.fd= -1;return true}
+        if decode_events(mut stream,data[0..n.to_u64()]){changed=true}
+    }
+    changed
+}

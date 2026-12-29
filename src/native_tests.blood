@@ -1,0 +1,112 @@
+namespace vitals
+
+fn test_point(t:u64)->Point{
+    Point{at:t,values:[t],mount:"/$t",alarm:"sensor $t",sensor:"device"}
+}
+test "history retains each sample with matching evidence through wraparound"{
+    let live=Live{period:250}
+    for i in 1..4001{append_point(mut live,test_point(i*250))}
+    assert live.count==3601
+    assert recent(live,0,0)==1000000
+    assert recent(live,0,1)==999000
+    assert recent(live,0,900)==100000
+    assert sample_label(live,3600,20)=="/100000"
+    assert sample_label(live,3601,21)==""
+    append_point(mut live,test_point(1100000))
+    assert recent(live,0,30)==std.u64.MAX
+    assert sample(live,0,99)==1100000
+}
+test "frozen view catches up without losing unseen samples"{
+    let ctx=Live{}
+    let lock=std.sync.Mutex.new(Delivery{scan:true,points:[test_point(1000)]})
+    assert acquire(mut ctx,lock)==2
+    lock.with {mut d=>d.points.push(test_point(2000));d.points.push(test_point(3000))}
+    assert sample(ctx,0,0)==1000
+    assert acquire(mut ctx,lock)==1
+    assert sample(ctx,0,0)==3000&&sample(ctx,1,0)==2000
+    assert acquire(mut ctx,lock)==0
+    let _=std.sync.Mutex.into_inner(move lock)
+}
+test "a process name may contain a space and closing parenthesis"{
+    let .Some(p)=parse_stat(42,"42 (new ) task) S 1 2 3 4 5 6 7 8 9 10 120 12 13 14 15 16 17 18 301 20 101 0") else{assert false;return}
+    assert p.name=="new ) task"&&p.pid==42&&p.parent==1
+    assert p.start==301&&p.rss==404&&p.ticks==132
+    assert parse_stat(41,"42 (wrong) R 1") is .None
+    assert parse_stat(42,"42 (partial) R 1") is .None
+}
+test "signal eligibility excludes session processes, groups, self and other owners"{
+    let p=Process{pid:42,start:13,parent:2,state:83,name:"task",ticks:1,rss:10,uid:1000}
+    assert eligible(p,1000,1)==238
+    assert eligible(p,1000,42)==224
+    assert eligible(p,2000,1)==32
+    p.state=84
+    assert eligible(p,1000,1)==246
+    p.name="Hyprland"
+    assert eligible(p,1000,1)==224
+    p.group=true
+    assert eligible(p,1000,1)==0
+}
+test "cross-owner ancestry never merges groups and partial CPU remains a lower bound"{
+    let rows=Vec.new<Process>()
+    let index=Map.new<u64,u64>()
+    for j in 0..3{
+        rows.push(Process{pid:j+42,parent:42,app:j==0,start:100+j,state:83,name:"app",uid:if j==2{2}else{1},
+            ticks:0,cpu:if j==0{360}else{std.u64.MAX},rss:100})
+        index.insert(j+42,j)
+    }
+    group_tasks(mut rows,index,1,2)
+    assert rows.len()==4&&rows[3].members==2&&rows[3].partial
+    assert rows[3].cpu==360&&rows[3].rss==200&&rows[2].root==0
+}
+test "missing counters never turn into a rate"{
+    assert delta(100,200,1000,1000)==std.u64.MAX
+    assert delta(100,10,1000,0)==std.u64.MAX
+    assert byte_total("read_bytes: 15\nwrite_bytes: 28\n")==43
+    assert byte_total("cancelled_write_bytes: 85\n")==std.u64.MAX
+}
+test "focus addresses reject malformed selectors"{
+    assert valid_address("0x123abc")
+    assert !valid_address("0x0")&&!valid_address("0x123,foo")&&!valid_address("0x12345678901234567")
+}
+test "a fragmented focus event is reconciled once"{
+    let stream=Stream{}
+    assert !decode_events(mut stream,"activewindowv")
+    assert decode_events(mut stream,"2>>ff\n")
+    assert !decode_events(mut stream,"windowtitle>>fff\nactivewindowv2>>ff\n")
+    assert decode_events(mut stream,"workspace>>2\n")
+}
+
+extern service Pixels {
+    fn compare(a:u64,b:u64,n:u64)->i32="memcmp"
+}
+fn test_frame(addr:u64,mut buffer:Buffer,step:u64) needs {Desktop}{
+    let image=Desktop.surface(addr,1,320,160,1280)
+    defer Desktop.release(image)
+    let cr=Desktop.context(image)
+    defer Desktop.drop_context(cr)
+    let ctx=Live{cr,palette:[0x151719,0xffffff,0xff5577,0x5599ff]}
+    let ops=Vec.new<Paint>()
+    box(mut ops,ctx,4,4,300,120,3)
+    if step%2==0{box(mut ops,ctx,10,12,30,20,2)}
+    ops.push(Paint{kind:1,x:48,y:30,h:14,c:1,label:"frame $step"})
+    box(mut ops,ctx,24+step,40,40,8,2)
+    plot(mut ops,ctx,10,60,265,45,1,[1,step,90,25],0)
+    raster(ctx,mut buffer,move ops,100)
+    Desktop.flush(image)
+    assert Desktop.status(cr)==0
+}
+test "incremental Cairo frames match clean redraws after moves and removals"{
+    provide {Desktop,Wayland,Pixels}{
+        let size:u64=320*160*4
+        let a=Wayland.map(0,size*2,3,34,-1,0)
+        assert a!=std.u64.MAX
+        defer {let _=Wayland.unmap(a,size*2)}
+        let retained=Buffer{}
+        for step in 0..12{
+            let clean=Buffer{}
+            test_frame(a,mut retained,step)
+            test_frame(a+size,mut clean,step)
+            assert Pixels.compare(a,a+size,size)==0
+        }
+    }
+}

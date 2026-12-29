@@ -1,0 +1,91 @@
+namespace guest
+
+// PID 1 and the disposable worker live only in the test initramfs.
+extern service Sys {
+    fn pid()->i32="getpid"
+    fn parent()->i32="getppid"
+    fn mount(source:std.ffi.CStr,path:std.ffi.CStr,kind:std.ffi.CStr,flags:u64,data:u64)->i32="mount"
+    fn mkdir(path:std.ffi.CStr,mode:u32)->i32="mkdir"
+    fn chmod(path:std.ffi.CStr,mode:u32)->i32="chmod"
+    fn chown(path:std.ffi.CStr,user:u32,group:u32)->i32="chown"
+    fn setgid(id:u32)->i32="setgid"
+    fn setuid(id:u32)->i32="setuid"
+    fn fork_child()->i32="fork"
+    fn copy(s:std.ffi.CStr)->u64="strdup"
+    fn exec(path:std.ffi.CStr,@ptr argv:[u64])->i32="execv"
+    fn wait(pid:i32,@ptr mut status:[i32],options:i32)->i32="waitpid"
+    fn poweroff(cmd:i32)->i32="reboot"
+    fn parent_signal(op:i32,sig:u64,a:u64,b:u64,c:u64)->i32="prctl"
+    fn pause()->i32="pause"
+    fn sleep(s:u32)->u32="sleep"
+    fn delay(us:u32)->i32="usleep"
+    fn exit_child(status:i32)="_exit"
+    fn print(s:std.ffi.CStr)->i32="puts"
+    fn flush(stream:u64)->i32="fflush"
+    fn swap(path:std.ffi.CStr,flags:i32)->i32="swapon"
+    fn signal(pid:i32,sig:i32)->i32="kill"
+    fn clock(id:i32,@ptr mut out:[u64])->i32="clock_gettime"
+    fn map(addr:u64,n:u64,prot:i32,flags:i32,fd:i32,off:i64)->u64="mmap"
+    fn fill(ptr:u64,value:i32,n:u64)->u64="memset"
+    fn write(fd:i32,data:std.ffi.CStr,n:u64)->i64="write"
+    fn close(fd:i32)->i32="close"
+    fn open(path:std.ffi.CStr,flags:i32)->i32="open"
+    fn read(fd:i32,ptr:u64,n:u64,off:i64)->i64="pread"
+}
+fn message(text:std.ffi.CStr) needs {Sys}{let _=Sys.print(text);let _=Sys.flush(0)}
+fn workers() needs {Sys}{
+    let parent=Sys.pid()
+    for i in 0..1000{
+        let child=Sys.fork_child()
+        assert child>=0
+        if child==0{
+            assert Sys.parent_signal(1,15,0,0,0)==0
+            if Sys.parent()==parent{let _=Sys.pause()}
+            Sys.exit_child(0)
+            return
+        }
+    }
+    message(c"READY")
+    let _=Sys.sleep(45)
+}
+fn exercise() needs {Sys,std.sys.Fs} fails {std.sys.IoError}{
+    assert Sys.mount(c"sysfs",c"/sys",c"sysfs",0,0)==0
+    let _=Sys.mkdir(c"/dev/shm",1023)
+    assert Sys.mount(c"tmpfs",c"/dev/shm",c"tmpfs",0,0)==0
+    assert Sys.chown(c"/run/test",1000,1000)==0&&Sys.chmod(c"/run/test",448)==0
+    let child=Sys.fork_child()
+    assert child>=0
+    if child==0{
+        assert Sys.setgid(1000)==0&&Sys.setuid(1000)==0
+        let args:Vec<u64> = [Sys.copy(c"bash"),Sys.copy(c"/exercise"),0]
+        let _=Sys.exec(c"/usr/bin/bash",args)
+        Sys.exit_child(1)
+        return
+    }
+    for i in 0..250{
+        if std.sys.Fs.exists("/run/test/ready-for-s3") ?? false{
+            let state=Sys.open(c"/sys/power/state",1)
+            assert state>=0&&Sys.write(state,c"mem",3)==3&&Sys.close(state)==0
+            message(c"Guest returned from sleep")
+            break
+        }
+        let _=Sys.delay(100000)
+    }
+    let status:Vec<i32> = [0]
+    assert Sys.wait(child,mut status,0)==child
+    if status[0]==0{message(c"GUEST PASS")}else{message(c"GUEST FAIL")}
+}
+fn run()->u8 needs {Sys,std.sys.Fs,std.sys.Stdio} fails {std.sys.IoError}{
+    if !(std.sys.Fs.exists("/vitals-test-initramfs") ?? false){return 1}
+    if Sys.pid()!=1{
+        if Sys.parent()==1||!(std.sys.Fs.exists("/exercise") ?? false){return 1}
+        workers()
+        return 0
+    }
+    assert Sys.mount(c"proc",c"/proc",c"proc",0,0)==0
+    assert Sys.mount(c"devtmpfs",c"/dev",c"devtmpfs",0,0)==0
+    if std.sys.Fs.exists("/exercise") ?? false{exercise()?}else{record_pressure()?}
+    let _=Sys.poweroff(0x4321fedc)
+    1
+}
+pub fn main()->u8 fails {std.sys.IoError}{provide {std.sys.Host,Sys}{run()?}}

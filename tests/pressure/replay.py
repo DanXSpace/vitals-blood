@@ -12,18 +12,11 @@ with Path(__file__).with_name("guest.csv").open() as f:
 assert len(rows) == 311
 with tempfile.TemporaryDirectory() as tmp:
     d = Path(tmp)
-    for f in (root / 'src').glob('*.blood'):
-        shutil.copy(f, d)
-    manifest = d / 'package.blood'
-    manifest.write_text(manifest.read_text().replace(
-        '"host.c", "processes.c", "metrics.c", "sampler.c"', '"fixture.c"'))
-    values = [[int(r[k]) for k in ('elapsed_ms', 'cpu_pct', 'cpu_psi_bp',
-              'memory_psi_bp', 'io_psi_bp', 'available_bp')] for r in rows]
-    assert all(900 <= b[0]-a[0] <= 1500 for a,b in zip(values,values[1:]))
-    data = ',\n'.join('{' + ','.join(map(str, v)) + '}' for v in values)
-    (d / 'recorded.h').write_text('static const U trace[][6] = {\n'+data+'\n};\n')
-    shutil.copy(root / 'tests/fixture.c', d)
-    subprocess.run(['blood','build','--release','--opt','z','-o','probe'],cwd=d,check=True)
+    import sys
+    sys.path.insert(0, str(root / "tests"))
+    import fixture
+    shutil.copy(root / "tests/pressure/guest.csv",d)
+    fixture.build(root,d)
     env = dict(os.environ, EVENTS=','.join(['2']*(len(rows)-1)), XDG_CONFIG_HOME=tmp,
                WIDTH='1040', HEIGHT='720', PRESSURE='recorded')
     frames = subprocess.check_output([d / 'probe'], env=env, text=True,

@@ -1,0 +1,173 @@
+namespace vitals
+
+// Linux x86-64 ABI. A Wayland argument is an eight-byte union.
+// Use marshal_array_flags for the protocol's inline, variadic C wrappers.
+extern service Wayland {
+    fn symbol(handle:u64,name:std.ffi.CStr)->u64="dlsym"
+    fn version(proxy:u64)->u32="wl_proxy_get_version"
+    fn request(proxy:u64,op:u32,iface:u64,version:u32,flags:u32,@ptr args:[u64])->u64="wl_proxy_marshal_array_flags"
+    @c_symbol("vitals_dispatch")
+    fn callback()->std.ffi.CFn<fn(u64,u64,u32,u64,u64)->i32>
+    fn listen(proxy:u64,cb:std.ffi.CFn<fn(u64,u64,u32,u64,u64)->i32>,marker:u64,data:u64)->i32="wl_proxy_add_dispatcher"
+    fn set(proxy:u64,data:u64)="wl_proxy_set_user_data"
+    fn data(proxy:u64)->u64="wl_proxy_get_user_data"
+    fn roundtrip(display:u64)->i32="wl_display_roundtrip"
+    fn release(proxy:u64)="wl_proxy_destroy"
+    fn copy(@ptr mut out:[u64],src:u64,n:u64)->u64="memcpy"
+    fn compare(strptr:u64,name:std.ffi.CStr)->i32="strcmp"
+    fn flush(display:u64)->i32="wl_display_flush"
+    fn fd(display:u64)->i32="wl_display_get_fd"
+    fn prepare(display:u64)->i32="wl_display_prepare_read"
+    fn cancel(display:u64)="wl_display_cancel_read"
+    fn read(display:u64)->i32="wl_display_read_events"
+    fn pending(display:u64)->i32="wl_display_dispatch_pending"
+    fn create(name:std.ffi.CStr,flags:u32)->i32="memfd_create"
+    fn resize(fd:i32,size:i64)->i32="ftruncate"
+    fn map(addr:u64,len:u64,prot:i32,flags:i32,fd:i32,offset:i64)->u64="mmap"
+    fn unmap(addr:u64,len:u64)->i32="munmap"
+    fn poll(mut pair:PollPair,count:u64,timeout:i32)->i32="poll"
+}
+@repr(C) struct PollPair {display:PollFd,ready:PollFd}
+fn request(proxy:u64,op:u32,iface:u64,flags:u32,args:Vec<u64>)->u64 needs {Wayland}{
+    Wayland.request(proxy,op,iface,Wayland.version(proxy),flags,args)
+}
+@c_fn("vitals_dispatch")
+pub fn dispatch(marker:u64,proxy:u64,op:u32,_msg:u64,args:u64)->i32{
+    provide {Wayland}{
+        if marker==0{
+            // Buffer release or frame acknowledgement.
+            if op==0{Wayland.set(proxy,0)}
+        }else if op==0&&Wayland.data(proxy)==0{
+            let fields=Vec.filled<u64>(3,0)
+            let _=Wayland.copy(mut fields,args,24)
+            if fields[1]!=0&&Wayland.compare(fields[1],c"wl_shm")==0&&fields[2]%4294967296>=1{
+                let shm=Wayland.request(proxy,0,marker,1,0,[fields[0],fields[1],1,0])
+                Wayland.set(proxy,shm)
+            }
+        }
+    }
+    0
+}
+fn bind_shm(display:u64)->u64 needs {Wayland}{
+    let registry=Wayland.symbol(0,c"wl_registry_interface")
+    let shm=Wayland.symbol(0,c"wl_shm_interface")
+    if registry==0||shm==0{return 0}
+    let p=request(display,1,registry,0,[0])
+    if p==0{return 0}
+    defer Wayland.release(p)
+    if Wayland.listen(p,Wayland.callback(),shm,0)!=0||Wayland.roundtrip(display)<0{return 0}
+    Wayland.data(p)
+}
+struct Buffer {prev:Vec<Paint> = [],palette:Vec<u64> = [],zoom:u64=0,proxy:u64=0,fd:i32= -1,w:u64=0,h:u64=0}
+struct Screen {display:u64,shm:u64,ack:u64=0,zoom:u64=100,buffers:Vec<Buffer>}
+fn discard(mut b:Buffer) needs {Wayland,Kernel}{
+    if b.proxy!=0{let _=request(b.proxy,0,0,1,[0])}
+    close_fd(b.fd)
+    b=Buffer{}
+}
+fn release_screen(mut screen:Screen) needs {Wayland,Kernel}{
+    for b in mut screen.buffers{discard(mut b)}
+    if screen.ack!=0{Wayland.release(screen.ack)}
+    Wayland.release(screen.shm)
+}
+fn allocate(mut b:Buffer,shm:u64,w:u64,h:u64)->bool needs {Wayland,Kernel}{
+    if b.proxy!=0&&b.w==w&&b.h==h{return true}
+    discard(mut b)
+    let pool_type=Wayland.symbol(0,c"wl_shm_pool_interface")
+    let buffer_type=Wayland.symbol(0,c"wl_buffer_interface")
+    if pool_type==0||buffer_type==0||w>16384||h>16384{return false}
+    let size=w*h*4
+    b.fd=Wayland.create(c"vitals",1)
+    if b.fd<0||Wayland.resize(b.fd,size.to_i64())!=0{return false}
+    let pool=request(shm,0,pool_type,0,[0,b.fd.to_u64(),size])
+    if pool==0{return false}
+    let p=request(pool,0,buffer_type,0,[0,0,w,h,w*4,1])
+    let _=request(pool,1,0,1,[0])
+    if p==0{return false}
+    if Wayland.listen(p,Wayland.callback(),0,0)!=0{let _=request(p,0,0,1,[0]);return false}
+    b.w=w;b.h=h;b.proxy=p
+    true
+}
+fn render(mut ctx:Live,mut app:App,mut screen:Screen) ->bool needs {Desktop,Wayland,Kernel,Ipc,std.sys.Fs,std.sys.Env}{
+    let surface=Desktop.pointer(Desktop.props(ctx.window),c"SDL.window.wayland.surface",0)
+    let w:Vec<i32> = [0];let h:Vec<i32> = [0]
+    let pw:Vec<i32> = [0];let ph:Vec<i32> = [0]
+    if surface==0||!Desktop.size(ctx.window,mut w,mut h)||!Desktop.pixels(ctx.window,mut pw,mut ph){return false}
+    if w[0]<=0||h[0]<=0||pw[0]<=0||ph[0]<=0{return false}
+    let width=pw[0].to_u64();let height=ph[0].to_u64()
+    let zoom=hi(1,lo(app.config.font*100/14,lo(w[0].to_u64()*100/320,h[0].to_u64()*100/350)))
+    screen.zoom=zoom
+    ctx.width=w[0].to_u64()*100/zoom;ctx.height=h[0].to_u64()*100/zoom
+    let index:u64=0
+    while index<2&&screen.buffers[index].proxy!=0&&Wayland.data(screen.buffers[index].proxy)!=0{index+=1}
+    if index==2||!allocate(mut screen.buffers[index],screen.shm,width,height){return false}
+    let buffer=screen.buffers[index].proxy
+    let size=width*height*4
+    let addr=Wayland.map(0,size,3,32769,screen.buffers[index].fd,0)
+    if addr==std.u64.MAX{return false}
+    defer {let _=Wayland.unmap(addr,size)}
+    let image=Desktop.surface(addr,1,pw[0],ph[0],pw[0]*4)
+    defer Desktop.release(image)
+    ctx.cr=Desktop.context(image)
+    let cr=ctx.cr
+    defer Desktop.drop_context(cr)
+    let sx=width.to_f64()/ctx.width.to_f64();let sy=height.to_f64()/ctx.height.to_f64()
+    Desktop.scale(cr,sx,sy)
+    if ctx.scale_x!=sx||ctx.scale_y!=sy{
+        free_fonts(mut ctx)
+        ctx.scale_x=sx;ctx.scale_y=sy
+        ctx.fonts=Vec.filled<u64>(22,0)
+        Desktop.font(cr,c"monospace",0,0)
+        for n in [10u64,12,13,14,15,16,18,21]{
+            Desktop.font_size(cr,n.to_f64())
+            ctx.fonts[n]=Desktop.hold_font(Desktop.scaled(cr))
+        }
+    }
+    let ops=Vec.new<Paint>()
+    draw(mut ops,ctx,mut app)
+    cache_icons(mut ctx,ops)
+    raster(ctx,mut screen.buffers[index],move ops,zoom)
+    ctx.cr=0
+    Desktop.flush(image)
+    if Desktop.status(cr)!=0{screen.buffers[index].prev.clear();return false}
+    if screen.ack!=0{Wayland.release(screen.ack);screen.ack=0}
+    if app.mode==.Inspect||app.mode==.Confirm{
+        ctx.seen=false
+        let iface=Wayland.symbol(0,c"wl_callback_interface")
+        if iface==0{return false}
+        screen.ack=request(surface,3,iface,0,[0])
+        if screen.ack==0||Wayland.listen(screen.ack,Wayland.callback(),0,screen.ack)!=0{return false}
+    }
+    Wayland.set(buffer,buffer)
+    let _=request(surface,1,0,0,[buffer,0,0])
+    let _=request(surface,2,0,0,[0,0,2147483647,2147483647])
+    let _=request(surface,6,0,0,[0])
+    let _=Wayland.flush(screen.display)
+    true
+}
+fn wait_event(mut ctx:Live,screen:Screen,ready:i32,ms:u64) ->u64 needs {Desktop,Wayland,Kernel,Ipc}{
+    let e=Vec.filled<u64>(16,0)
+    let deadline=now(1)+ms
+    loop{
+        while Desktop.event(mut e){
+            let result=translate(mut ctx,e,screen.zoom)
+            if result!=0{return result}
+        }
+        let t=now(1)
+        if t>=deadline{return 0}
+        let display=screen.display
+        if Wayland.prepare(display)!=0{
+            if Wayland.pending(display)<0{return 1}
+            continue
+        }
+        let pair=PollPair{display:PollFd{fd:Wayland.fd(display)},ready:PollFd{fd:ready}}
+        if Wayland.flush(display)<0{pair.display.events=5}
+        let res=Wayland.poll(mut pair,2,(deadline-t).to_i32())
+        if res>0&&pair.display.revents&1!=0{
+            if Wayland.read(display)<0||Wayland.pending(display)<0{return 1}
+        }else{Wayland.cancel(display)}
+        if pair.display.revents&56!=0{return 1}
+        if pair.ready.revents&1!=0{drain(ready);return 0}
+        if res==0{return 0}
+    }
+}

@@ -9,10 +9,12 @@ ln -s usr/lib "$root/lib"
 ln -s usr/lib "$root/lib64"
 ln -s usr/bin "$root/bin"
 iasl -p "$work/battery" tests/hardware/battery.asl
-cc -O2 tests/hardware/battery.c src/metrics.c -o "$root/usr/bin/verify-battery"
-cc -static -O2 tests/hardware/init.c -o "$root/init"
-cc -static -O2 tests/hardware/load.c -o "$root/usr/bin/load-test"
-cc -O3 src/tests/proc-bench.c src/processes.c -lSDL3 -ljson-c -o "$root/usr/bin/proc-bench"
+tests/guest/build.sh "$root"
+ln "$root/init" "$root/usr/bin/load-test"
+mkdir "$work/probe"
+cp src/*.blood "$work/probe/"
+cp tests/hardware/verify.blood "$work/probe/main.blood"
+(cd "$work/probe" && BLOOD_CPU=generic blood build --release --opt 3 -o "$root/usr/bin/proc-bench")
 cp tests/hardware/exercise "$root/exercise"
 cp "${BINARY:-build/vitals-blood}" "$root/usr/bin/vitals-blood"
 for tool in bash sway swaymsg grep sleep head; do cp "/usr/bin/$tool" "$root/usr/bin/"; done

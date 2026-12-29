@@ -1,5 +1,7 @@
 # Vitals implementation record
 
+See the [Blood migration](docs/blood-migration.md) for the current build. The release candidate records below predate the port.
+
 Goal for stable release — satisfy all 17 application scenarios, eight performance targets and distribution requirements in SPEC.md. The owner approved merging the current candidate with the CPU miss documented. Stable publication remains pending.
 
 | Step | Evidence |

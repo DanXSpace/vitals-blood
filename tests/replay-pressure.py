@@ -12,12 +12,6 @@ with tempfile.TemporaryDirectory() as tmp:
     target = Path(tmp)
     for source in Path('src').glob('*.blood'):
         shutil.copy(source, target)
-    manifest = target / 'package.blood'
-    native = '"host.c", "processes.c", "metrics.c", "sampler.c"'
-    config = manifest.read_text()
-    assert native in config
-    manifest.write_text(config.replace(native, '"fixture.c"'))
-    shutil.copy('tests/fixture.c', target)
     cases = []
     for row in rows:
         cpu, mem, io = [int(row[x + '_psi_bp']) for x in ('cpu', 'memory', 'io')]

@@ -22,33 +22,33 @@ fn create(move cfg:Config)->App {
     if s.config.invalid {s.message="Invalid setting ${s.config.issue} · using default"}
     s
 }
-fn identity(i:u64)->Identity needs {Host} {
-    Identity{pid:field(i,3),start:field(i,7),grouped:field(i,11)}
+fn identity(ctx:Live,i:u64)->Identity  {
+    Identity{pid:field(ctx,i,3),start:field(ctx,i,7),grouped:field(ctx,i,11)}
 }
 fn process_state(n:u64)->str {
     match n {82=>"running",83=>"sleeping",68=>"waiting",90=>"zombie",84=>"stopped",116=>"traced",73=>"idle",_=>"unknown"}
 }
-fn window_in(i:u64,ws:u64)->bool needs {Host} {
+fn window_in(ctx:Live,i:u64,ws:u64)->bool  {
     if ws==0{return true}
-    for j in 0..field(i,5) {if Host.field(i,6,j)==ws{return true}}
+    for j in 0..field(ctx,i,5) {if proc_field(ctx,i,6,j)==ws{return true}}
     false
 }
-fn match_filter(i:u64,name:str,terms:Vec<str>)->bool needs {Host} {
+fn match_filter(ctx:Live,i:u64,name:str,terms:Vec<str>)->bool  {
     for term in terms {
         if term.is_empty(){continue}
         let p=term.split(":")
         if p.len()==1 {if !lower(name).contains(term){return false};continue}
         if p.len()!=2{return false}
         let v=p[1].clone()
-        if p[0]=="workspace" {if !window_in(i,number(v)){return false}}
-        else if p[0]=="user" {if lower(label(i,1,0))!=v{return false}}
-        else if p[0]=="state" {if process_state(field(i,13))!=v{return false}}
+        if p[0]=="workspace" {if !window_in(ctx,i,number(v)){return false}}
+        else if p[0]=="user" {if lower(label(ctx,i,1,0))!=v{return false}}
+        else if p[0]=="state" {if process_state(field(ctx,i,13))!=v{return false}}
         else {
             let m=p[0]=="mem"
-            let n=field(i,if m{1}else{0})
+            let n=field(ctx,i,if m{1}else{0})
             if n==std.u64.MAX||v.len()<2{return false}
             let limit=quantity(v[1..v.len()],m)
-            if v.starts_with(">"){if n<=limit{return false}}else if n>=limit||(!m&&field(i,15)==1){return false}
+            if v.starts_with(">"){if n<=limit{return false}}else if n>=limit||(!m&&field(ctx,i,15)==1){return false}
         }
     }
     true
@@ -72,55 +72,55 @@ fn valid_filter(terms:Vec<str>)->bool {
     }
     true
 }
-fn add_space(mut spaces:Vec<Space>,i:u64) needs {Host} {
-    let count=field(i,5)
+fn add_space(ctx:Live,mut spaces:Vec<Space>,i:u64)  {
+    let count=field(ctx,i,5)
     for j in 0..count{
-        let id=Host.field(i,6,j)
+        let id=proc_field(ctx,i,6,j)
         let seen=false
-        for k in 0..j {if Host.field(i,6,k)==id{seen=true}}
+        for k in 0..j {if proc_field(ctx,i,6,k)==id{seen=true}}
         if seen||id==0 {continue}
         let slot=spaces.len()
         for k in 0..spaces.len(){if spaces[k].id==id{slot=k;break}}
         if slot==spaces.len(){spaces.push(Space{id})}
-        if !window_in_exclusively(i,id) {spaces[slot].shared+=1;continue}
-        let cpu=field(i,0)
-        if cpu==std.u64.MAX||field(i,15)==1{spaces[slot].partial_cpu=true}
+        if !window_in_exclusively(ctx,i,id) {spaces[slot].shared+=1;continue}
+        let cpu=field(ctx,i,0)
+        if cpu==std.u64.MAX||field(ctx,i,15)==1{spaces[slot].partial_cpu=true}
         if cpu!=std.u64.MAX{
             if spaces[slot].cpu==std.u64.MAX{spaces[slot].cpu=0}
             spaces[slot].cpu+=cpu
         }
-        if field(i,1)==std.u64.MAX{spaces[slot].incomplete=true}
-        else {spaces[slot].kb+=field(i,1)}
-        if field(i,12)==0{spaces[slot].rss=true}
+        if field(ctx,i,1)==std.u64.MAX{spaces[slot].incomplete=true}
+        else {spaces[slot].kb+=field(ctx,i,1)}
+        if field(ctx,i,12)==0{spaces[slot].rss=true}
     }
 }
-fn window_in_exclusively(i:u64,id:u64)->bool needs {Host}{
-    for j in 0..field(i,5){if Host.field(i,6,j)!=id{return false}}
+fn window_in_exclusively(ctx:Live,i:u64,id:u64)->bool {
+    for j in 0..field(ctx,i,5){if proc_field(ctx,i,6,j)!=id{return false}}
     true
 }
-fn row(i:u64,sort:u64,move name:str)->Row needs {Host}{
-    let n=field(i,sort)
-    Row{index:i,name:move name,identity:identity(i),weight:if n==std.u64.MAX{0}else{n+1}}
+fn row(ctx:Live,i:u64,sort:u64,move name:str)->Row {
+    let n=field(ctx,i,sort)
+    Row{index:i,name:move name,identity:identity(ctx,i),weight:if n==std.u64.MAX{0}else{n+1}}
 }
 // The row index belongs to the pinned process snapshot until the next rebuild.
-fn ensure_name(mut r:Row) needs {Host}{
-    if r.name.is_empty(){r.name=label(r.index,0,0)}
+fn ensure_name(ctx:Live,mut r:Row) {
+    if r.name.is_empty(){r.name=label(ctx,r.index,0,0)}
 }
-fn rebuild(mut s:App) needs {Host} {
+fn rebuild(ctx:Live,mut s:App)  {
     let terms=lower(s.query).split(" ")
     s.invalid=!valid_filter(terms)
     s.spaces.clear()
     let sort=s.config.sort
     let need_names=sort==3 || !s.query.is_empty()
     let rows=Vec.new<Row>()
-    for i in 0..Host.count(){
-        let group=field(i,11)==1
-        if group {add_space(mut s.spaces,i)}
-        if s.invalid||!window_in(i,s.workspace){continue}
-        if s.config.grouped {if !group && field(i,10)!=0{continue}}else if group{continue}
-        let name=if need_names{label(i,0,0)}else{""}
-        if !s.query.is_empty()&&!match_filter(i,name,terms){continue}
-        rows.push(row(i,sort,move name))
+    for i in 0..ctx.tasks.len(){
+        let group=field(ctx,i,11)==1
+        if group {add_space(ctx,mut s.spaces,i)}
+        if s.invalid||!window_in(ctx,i,s.workspace){continue}
+        if s.config.grouped {if !group && field(ctx,i,10)!=0{continue}}else if group{continue}
+        let name=if need_names{label(ctx,i,0,0)}else{""}
+        if !s.query.is_empty()&&!match_filter(ctx,i,name,terms){continue}
+        rows.push(row(ctx,i,sort,move name))
     }
     let ascending=s.reverse
     rows.sort_by(|a:Row,b:Row| -> std.Ordering {
@@ -135,29 +135,29 @@ fn rebuild(mut s:App) needs {Host} {
         let id=r.identity
         s.rows.push(move r)
         if id.grouped==1 && id==s.expanded {
-            append_members(mut s,id.pid)
+            append_members(ctx,mut s,id.pid)
         }
     }
     if !s.lost && s.selected.pid==0 && !s.rows.is_empty(){s.selected=s.rows[0].identity}
     for k in 0..s.rows.len() {if s.rows[k].identity==s.selected{s.selected_row=k;return}}
     if s.selected.pid!=0 {s.lost=true;s.selected=Identity{};s.message="Selection exited or was filtered out. Select again."}
 }
-fn diagnose(mut s:App) needs {Host}{
+fn diagnose(ctx:Live,mut s:App) {
     let unseen:u64=0
-    while unseen<3602 && Host.sample(unseen,99)>s.last {unseen+=1}
+    while unseen<3602 && sample(ctx,unseen,99)>s.last {unseen+=1}
     while unseen>0 {
         unseen-=1
-        evaluate(mut s,unseen)
+        evaluate(ctx,mut s,unseen)
     }
 }
-fn evaluate(mut s:App,n:u64) needs {Host}{
-    let now=Host.sample(n,99)
+fn evaluate(ctx:Live,mut s:App,n:u64) {
+    let now=sample(ctx,n,99)
     if now==s.last{return}
     let gap=now>s.last+s.config.period*2+200
     s.last=now
     for k in 0..5 {
-        let level=if k==0{Host.sample(n,0)}else if k==3{Host.sample(n,26)}else if k==4{Host.sample(n,21)}else{Host.sample(n,k+8)}
-        let psi=if k<3{Host.sample(n,k+8)}else{0}
+        let level=if k==0{sample(ctx,n,0)}else if k==3{sample(ctx,n,26)}else if k==4{sample(ctx,n,21)}else{sample(ctx,n,k+8)}
+        let psi=if k<3{sample(ctx,n,k+8)}else{0}
         let missing=level==std.u64.MAX||psi==std.u64.MAX
         if gap||missing {
             // Unknown time cannot count toward recovery or escalation.
@@ -168,12 +168,12 @@ fn evaluate(mut s:App,n:u64) needs {Host}{
             if missing{continue}
         }
         let hold:u64=if k==0{60000}else if k==4{2000}else{10000}
-        let available=if k==1{Host.sample(n,27)}else{0u64}
+        let available=if k==1{sample(ctx,n,27)}else{0u64}
         let rank=severity(k,level,psi,available)
         let detail=""
         if k>=3 && rank>0 {
-            detail=sample_label(n,if k==3{20}else{21})
-            let subject=if k==3{detail.clone()}else{sample_label(n,31)}
+            detail=sample_label(ctx,n,if k==3{20}else{21})
+            let subject=if k==3{detail.clone()}else{sample_label(ctx,n,31)}
             if subject!=s.alerts[k].subject {s.alerts[k]=Alert{subject:move subject}}
         }
         observe(mut s.alerts[k],rank,level,if k==0{psi}else{available},hold,now)
@@ -192,12 +192,12 @@ fn alert_index(s:App)->u64{
 // Parent PIDs can exceed child PIDs after wraparound. Traverse the group
 // from its verified owner, with bounded depth and one visit per member.
 struct Member { index:u64, parent:u64, pid:u64, used:bool=false }
-fn append_members(mut s:App,root:u64) needs {Host}{
+fn append_members(ctx:Live,mut s:App,root:u64) {
     let members=Vec.new<Member>()
-    for i in 0..Host.count(){
-        if field(i,11)==0 && field(i,10)==root {
-            let pid=field(i,3)
-            members.push(Member{index:i,pid,parent:if pid==root{0}else{field(i,9)}})
+    for i in 0..ctx.tasks.len(){
+        if field(ctx,i,11)==0 && field(ctx,i,10)==root {
+            let pid=field(ctx,i,3)
+            members.push(Member{index:i,pid,parent:if pid==root{0}else{field(ctx,i,9)}})
         }
     }
     let parent=Vec.filled<u64>(66,0)
@@ -214,7 +214,7 @@ fn append_members(mut s:App,root:u64) needs {Host}{
         if members[j].used||members[j].parent!=parent[d]{continue}
         members[j].used=true
         let i=members[j].index
-        let member=row(i,s.config.sort,"")
+        let member=row(ctx,i,s.config.sort,"")
         member.depth=d+1
         s.rows.push(move member)
         if d<65 {d+=1;parent[d]=members[j].pid;cursor[d]=0}

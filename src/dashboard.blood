@@ -1,10 +1,10 @@
 namespace vitals
-fn text(x:u64,y:u64,n:u64,c:u64,s:str) needs {Host} {Host.text(x,y,n,c,s)}
+fn text(mut ops:Vec<Paint>,ctx:Live,x:u64,y:u64,n:u64,c:u64,s:str) needs {Desktop} {ops.push(Paint{kind:1,x,y,h:n,c,label:s.clone()})}
 fn tap(mut s:App,x:u64,y:u64,w:u64,h:u64,event:u64) {
     s.hits.push(Hit{x,y,w,h,event})
 }
-fn button(mut s:App,x:u64,y:u64,c:u64,name:str,event:u64) needs {Host} {
-    text(x,y,13,c,name)
+fn button(mut ops:Vec<Paint>,ctx:Live,mut s:App,x:u64,y:u64,c:u64,name:str,event:u64) needs {Desktop} {
+    text(mut ops,ctx,x,y,13,c,name)
     tap(mut s,sub(x,4),sub(y,17),name.len()*8+8,24,event)
 }
 fn title(k:u64)->str {match k {0=>"CPU",1=>"Memory",2=>"GPU",3=>"Storage",4=>"Network",_=>"Sensors"}}
@@ -14,25 +14,25 @@ fn metric_value(k:u64,v:u64)->str {
 }
 // n intervals have n+1 endpoints. Round to the same second for drawing and hover.
 fn graph_age(j:u64,n:u64,range:u64)->u64 {((n-j)*range+n/2)/n}
-fn chart(x:u64,y:u64,w:u64,h:u64,k:u64,range:u64) needs {Host} {
+fn chart(mut ops:Vec<Paint>,ctx:Live,x:u64,y:u64,w:u64,h:u64,k:u64,range:u64) needs {Desktop} {
     let data=Vec.new<u64>()
     let n=lo(range,w)
     let peak:u64=1
     for j in 0..=n {
-        let sample=Host.recent(k,graph_age(j,n,range))
+        let sample=recent(ctx,k,graph_age(j,n,range))
         if sample!=std.u64.MAX{peak=hi(peak,sample)}
         data.push(sample)
     }
     if k>3 {for v in mut data {if v!=std.u64.MAX{v=v*100/peak}}}
-    Host.plot(x,y,w,h,if k==4{6}else{k+2},data,0)
+    plot(mut ops,ctx,x,y,w,h,if k==4{6}else{k+2},data,0)
 }
-fn header(mut s:App)->u64 needs {Host}{
+fn header(mut ops:Vec<Paint>,ctx:Live,mut s:App)->u64 needs {Desktop}{
     let w=s.w
-    text(14,30,21,7,"Vitals")
+    text(mut ops,ctx,14,30,21,7,"Vitals")
     if w>=640 {
-        let uptime=metric(7)
-        if uptime!=std.u64.MAX{text(115,29,12,11,"UP  ${uptime/3600}h ${uptime%3600/60}m")}
-        text(246,29,12,4,clip(info(22,0),(w-525)/8))
+        let uptime=metric(ctx,7)
+        if uptime!=std.u64.MAX{text(mut ops,ctx,115,29,12,11,"UP  ${uptime/3600}h ${uptime%3600/60}m")}
+        text(mut ops,ctx,246,29,12,4,clip(info(ctx,22,0),(w-525)/8))
     }
     if w>=320 {
         for j in 0..3 {
@@ -40,12 +40,12 @@ fn header(mut s:App)->u64 needs {Host}{
             if t<=s.config.minutes*60{
                 let label=if j==0{"60s"}else{"${t/60}m"}
                 let key=if j==0{"0"}else if j==1{"["}else{"]"}
-                button(mut s,if w<380{90+j*40}else{w-260+j*46},29,if s.range==t{7}else{11},if w>=820{"$key $label"}else{label.clone()},220+j)
+                button(mut ops,ctx,mut s,if w<380{90+j*40}else{w-260+j*46},29,if s.range==t{7}else{11},if w>=820{"$key $label"}else{label.clone()},220+j)
             }
         }
     }
-    button(mut s,w-104,29,if s.paused{5}else{4},if s.paused{"Resume"}else{"Pause"},32)
-    button(mut s,w-28,29,7,"?",63)
+    button(mut ops,ctx,mut s,w-104,29,if s.paused{5}else{4},if s.paused{"Resume"}else{"Pause"},32)
+    button(mut ops,ctx,mut s,w-28,29,7,"?",63)
     let compact=s.h<540 || (s.w<610 && s.h<640)
     let across:u64=if w<375 && s.h>=600{1}else if w<610{2}else{4}
     let dx=(w-20)/across
@@ -56,11 +56,11 @@ fn header(mut s:App)->u64 needs {Host}{
         let y=49+j/across*dy
         let c=k+2
         tap(mut s,x,y,dx-8,dy-2,200+k)
-        Host.box(x,y,dx-8,1,c)
-        text(x,y+22,13,c,if dx>=180{"${k+6} ${title(k)}"}else{title(k)})
-        text(x+dx-60,y+22,16,1,pct(metric(k)))
-        if dy==48{chart(x,y+25,dx-9,18,k,s.range)}
-        if dy>60 {chart(x,y+30,dx-9,52,k,s.range)}
+        box(mut ops,ctx,x,y,dx-8,1,c)
+        text(mut ops,ctx,x,y+22,13,c,if dx>=180{"${k+6} ${title(k)}"}else{title(k)})
+        text(mut ops,ctx,x+dx-60,y+22,16,1,pct(metric(ctx,k)))
+        if dy==48{chart(mut ops,ctx,x,y+25,dx-9,18,k,s.range)}
+        if dy>60 {chart(mut ops,ctx,x,y+30,dx-9,52,k,s.range)}
     }
     let y=49+dy*(4/across)+15
     let tabs:Vec<str>=if w<460{["Main","Apps","Net","Disk","Temp"]}else{["Overview","Processes","Network","Storage","Sensors"]}
@@ -68,13 +68,13 @@ fn header(mut s:App)->u64 needs {Host}{
     let active=if s.page==6{0}else{s.page}
     for j in 0..5 {
         let x=14+tw*j
-        text(x,y,if w<320{10}else{13},if j==active{7}else{11},tabs[j])
-        if active==j {Host.box(x,y+8,(tw-9)*(12-s.transition)/12,2,7)}
+        text(mut ops,ctx,x,y,if w<320{10}else{13},if j==active{7}else{11},tabs[j])
+        if active==j {box(mut ops,ctx,x,y+8,(tw-9)*(12-s.transition)/12,2,7)}
         tap(mut s,x,y-16,tw-5,28,49+j)
     }
     y+36
 }
-fn insight(mut s:App,y:u64)->u64 needs {Host}{
+fn insight(mut ops:Vec<Paint>,ctx:Live,mut s:App,y:u64)->u64 needs {Desktop}{
     let k=alert_index(s)
     if k==5{return y}
     let a=s.alerts[k]
@@ -88,92 +88,92 @@ fn insight(mut s:App,y:u64)->u64 needs {Host}{
     }
     let c:u64=if a.level==2{9}else{5}
     let prefix=if a.level==2{"Critical"}else{"Warning"}
-    text(14,y,13,c,"$prefix · ${t}s")
-    button(mut s,s.w-158,y,7,"Inspect",105)
-    button(mut s,s.w-84,y,11,"Dismiss",100)
-    text(14,y+21,13,1,clip(evidence,(s.w-28)/8))
+    text(mut ops,ctx,14,y,13,c,"$prefix · ${t}s")
+    button(mut ops,ctx,mut s,s.w-158,y,7,"Inspect",105)
+    button(mut ops,ctx,mut s,s.w-84,y,11,"Dismiss",100)
+    text(mut ops,ctx,14,y+21,13,1,clip(evidence,(s.w-28)/8))
     y+50
 }
-fn ws_label(i:u64)->str needs {Host}{
-    let n=field(i,5)
+fn ws_label(ctx:Live,i:u64)->str needs {Desktop}{
+    let n=field(ctx,i,5)
     if n==0{return "—"}
-    let id=field(i,6)
-    if window_in_exclusively(i,id){"$id"}else{"Shared"}
+    let id=field(ctx,i,6)
+    if window_in_exclusively(ctx,i,id){"$id"}else{"Shared"}
 }
-fn rows(mut s:App,y:u64) needs {Host} {
+fn rows(mut ops:Vec<Paint>,ctx:Live,mut s:App,y:u64) needs {Desktop} {
     let wide=s.w>=930&&s.page==0
     let end=if wide{s.w-290}else{s.w-14}
     let workspace=if s.workspace==0{"All"}else{"WS ${s.workspace}"}
     let sort=s.config.sort
     let group=if s.config.grouped{"Apps"}else{"Raw"}
-    button(mut s,14,y,7,group,103)
-    button(mut s,74,y,7,workspace,119)
-    button(mut s,148,y,11,"/ Find",47)
-    if end>360 {button(mut s,230,y,11,"Sort ${if sort==3{"Name"}else if sort==2{"I/O"}else{title(sort)}}",115)}
-    if end>535 {text(end-140,y,12,11,"${s.rows.len()} entries")}
+    button(mut ops,ctx,mut s,14,y,7,group,103)
+    button(mut ops,ctx,mut s,74,y,7,workspace,119)
+    button(mut ops,ctx,mut s,148,y,11,"/ Find",47)
+    if end>360 {button(mut ops,ctx,mut s,230,y,11,"Sort ${if sort==3{"Name"}else if sort==2{"I/O"}else{title(sort)}}",115)}
+    if end>535 {text(mut ops,ctx,end-140,y,12,11,"${s.rows.len()} entries")}
     let start=y+30
     if s.mode==.Search||!s.query.is_empty(){
-        text(14,start,13,if s.invalid{9}else{1},clip("/ ${s.query} ${if s.mode==.Search{"_"}else{""}}",(end-18)/8))
+        text(mut ops,ctx,14,start,13,if s.invalid{9}else{1},clip("/ ${s.query} ${if s.mode==.Search{"_"}else{""}}",(end-18)/8))
         start+=25
     }
-    if s.invalid {text(14,start,13,9,"Check filter units or syntax");return}
+    if s.invalid {text(mut ops,ctx,14,start,13,9,"Check filter units or syntax");return}
     let show_ws=end>386
     let show_io=end>596
     let mem_x=end-if show_io{272}else if show_ws{170}else{88}
     let cpu_x=sub(mem_x,84)
-    button(mut s,14,start,11,if s.config.grouped{"Application"}else{"Process"},303)
-    button(mut s,cpu_x,start,11,"CPU",300)
-    button(mut s,mem_x,start,11,"Memory",301)
-    if show_io {button(mut s,end-170,start,11,"Disk/s",302)}
-    if show_ws {text(end-60,start,12,11,"WS")}
-    Host.box(14,start+9,end-14,1,8)
+    button(mut ops,ctx,mut s,14,start,11,if s.config.grouped{"Application"}else{"Process"},303)
+    button(mut ops,ctx,mut s,cpu_x,start,11,"CPU",300)
+    button(mut ops,ctx,mut s,mem_x,start,11,"Memory",301)
+    if show_io {button(mut ops,ctx,mut s,end-170,start,11,"Disk/s",302)}
+    if show_ws {text(mut ops,ctx,end-60,start,12,11,"WS")}
+    box(mut ops,ctx,14,start+9,end-14,1,8)
     let top=start+31
     s.visible=hi(1,sub(s.h+32,top+44)/32)
     if s.selected_row<s.first{s.first=s.selected_row}
     if s.selected_row>=s.first+s.visible{s.first=s.selected_row+1-s.visible}
-    if s.rows.is_empty(){text(14,top,13,11,"No matching processes")}
+    if s.rows.is_empty(){text(mut ops,ctx,14,top,13,11,"No matching processes")}
     for j in 0..s.visible {
         let k=s.first+j
         if k>=s.rows.len(){break}
         let i=s.rows[k].index
         let yy=top+j*32
         if !s.lost && k==s.selected_row {
-            Host.box(11,yy-20,end-9,29,18)
-            Host.box(11,yy-20,3,29,7)
+            box(mut ops,ctx,11,yy-20,end-9,29,18)
+            box(mut ops,ctx,11,yy-20,3,29,7)
         }
         let indent=lo(sub(cpu_x,96),10*s.rows[k].depth)
-        let grouped=field(i,11)==1
+        let grouped=field(ctx,i,11)==1
         let glyph=if grouped {if s.expanded==s.rows[k].identity{"-"}else{"+"}}else if indent>0{"└"}else{"·"}
-        text(18+indent,yy,14,7,glyph)
+        text(mut ops,ctx,18+indent,yy,14,7,glyph)
         let left=if grouped{55u64}else{34+indent}
-        if grouped {Host.icon(34,sub(yy,13),16,7,label(i,4,0))}
-        ensure_name(mut s.rows[k])
-        text(left,yy,14,1,clip(s.rows[k].name,sub(cpu_x,left+6)/9))
-        text(cpu_x,yy,13,2,process_usage(i))
-        let mark=if field(i,12)==1{" P"}else if grouped{" *"}else{""}
-        text(mem_x,yy,13,3,"${size(field(i,1))}$mark")
-        if show_io {text(end-170,yy,13,6,size(field(i,2)))}
-        if show_ws {text(end-60,yy,13,1,ws_label(i))}
+        if grouped {icon(mut ops,ctx,34,sub(yy,13),16,7,label(ctx,i,4,0))}
+        ensure_name(ctx,mut s.rows[k])
+        text(mut ops,ctx,left,yy,14,1,clip(s.rows[k].name,sub(cpu_x,left+6)/9))
+        text(mut ops,ctx,cpu_x,yy,13,2,process_usage(ctx,i))
+        let mark=if field(ctx,i,12)==1{" P"}else if grouped{" *"}else{""}
+        text(mut ops,ctx,mem_x,yy,13,3,"${size(field(ctx,i,1))}$mark")
+        if show_io {text(mut ops,ctx,end-170,yy,13,6,size(field(ctx,i,2)))}
+        if show_ws {text(mut ops,ctx,end-60,yy,13,1,ws_label(ctx,i))}
         tap(mut s,12,yy-20,22,30,20000+k)
         tap(mut s,34,yy-20,end-34,30,1000+k)
     }
     if wide {
         let x=s.w-250
-        Host.box(x-20,y-12,1,sub(s.h,y+38),8)
-        text(x,y,15,1,"Workspaces")
-        text(x,y+26,12,11,"Exclusive totals · shared count")
+        box(mut ops,ctx,x-20,y-12,1,sub(s.h,y+38),8)
+        text(mut ops,ctx,x,y,15,1,"Workspaces")
+        text(mut ops,ctx,x,y+26,12,11,"Exclusive totals · shared count")
         for j in 0..s.spaces.len(){
             let a=s.spaces[j]
             let yy=y+62+j*76
             if yy+78>s.h {break}
             let c:u64=if a.id==s.workspace {7}else{1}
-            text(x,yy,14,c,"WS ${a.id}")
+            text(mut ops,ctx,x,yy,14,c,"WS ${a.id}")
             let method=if a.rss{"RSS*"}else{"PSS"}
-            text(x+81,yy,13,3,if a.incomplete{"Partial"}else{"${size(a.kb)} $method"})
-            text(x,yy+22,12,11,"${usage(a.cpu,a.partial_cpu)} CPU   ${a.shared} shared")
-            Host.box(x,yy+34,212,4,8)
-            let total=metric(11)
-            if total>0 && total!=std.u64.MAX {Host.box(x,yy+34,lo(212,212*a.kb/total),4,3)}
+            text(mut ops,ctx,x+81,yy,13,3,if a.incomplete{"Partial"}else{"${size(a.kb)} $method"})
+            text(mut ops,ctx,x,yy+22,12,11,"${usage(a.cpu,a.partial_cpu)} CPU   ${a.shared} shared")
+            box(mut ops,ctx,x,yy+34,212,4,8)
+            let total=metric(ctx,11)
+            if total>0 && total!=std.u64.MAX {box(mut ops,ctx,x,yy+34,lo(212,212*a.kb/total),4,3)}
             tap(mut s,x,yy-19,225,64,500+j)
         }
     }

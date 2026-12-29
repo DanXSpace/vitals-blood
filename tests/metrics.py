@@ -1,52 +1,69 @@
-"""Drive the public collector API with a simulated Linux tree."""
-from ctypes import CDLL, c_uint64, c_void_p, c_size_t, create_string_buffer
-from pathlib import Path
-from tempfile import TemporaryDirectory
+"""Feed a simulated Linux filesystem to the Blood collector in a child process."""
 import os
+from pathlib import Path
 import shutil
+import struct
 import subprocess
+from tempfile import TemporaryDirectory
 
-project = Path(__file__).resolve().parents[1]
+project = Path(__file__).resolve().parents[1] / "src"
 scratch = TemporaryDirectory()
 os.chdir(scratch.name)
-subprocess.run([os.environ.get("CC", "cc"), "-shared", "-fPIC", "-Wall",
-                "-Wextra", "-Werror", "-DMETRICS_FIXTURE", str(project / "metrics.c"),
-                "-o", "libmetrics.so"], check=True)
-m = CDLL("./libmetrics.so")
-for f in (m.metric_read, m.metric_staged):
-    f.argtypes = (c_uint64, c_uint64)
-    f.restype = c_uint64
-m.metric_text.argtypes = (c_uint64, c_uint64, c_void_p, c_size_t)
-m.metric_text.restype = c_uint64
-NA = 2**64 - 1
+for source in project.glob("*.blood"):
+    shutil.copy(source, ".")
+shutil.copy(project.parent / "tests/metrics_driver.blood","main.blood")
+path = Path("metrics.blood")
+code = path.read_text().replace('"/proc/', '"./proc/').replace('"/sys/', '"./sys/')
+code = code.replace('if Kernel.capacity(terminated(path),mut buf)!=0{continue}', """
+        let fields=words(file(".$path/stats").trim())
+        if fields.len()!=4{continue}
+        buf[2]=number(fields[0]);buf[3]=number(fields[1])
+        buf[4]=number(fields[2]);buf[1]=number(fields[3])
+""")
+path.write_text(code)
+subprocess.run(["blood","build","--release","-o","driver"],check=True)
+exe = Path("driver").resolve()
+NA=2**64-1
 
+class Collector:
+    def __init__(self):
+        self.child=subprocess.Popen([exe],stdin=subprocess.PIPE,stdout=subprocess.PIPE)
+        self.current=({}, {})
+    def metrics_collect(self,ms,reset):
+        self.child.stdin.write(struct.pack("<QQ",ms,reset))
+        self.child.stdin.flush()
+        values, texts = {}, {}
+        for line in self.child.stdout:
+            if line==b"END\n":
+                self.current=values,texts
+                return
+            kind,key,data=line.decode().rstrip().split(" ",2)
+            if kind=="V":
+                index,v=map(int,data.split())
+                values[int(key),index]=v
+            else:
+                texts.setdefault(int(key),[]).append(data)
+        raise RuntimeError("collector exited")
+    def metrics_shutdown(self):
+        self.child.stdin.close()
+        assert self.child.wait(timeout=4)==0
+        self.child.stdout.close()
 
+m=Collector()
 def data(path, text):
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(str(text) + "\n")
 
 
-def get(key, index=0):
-    return m.metric_read(key, index)
-
+def get(key,index=0):
+    return m.current[0].get((key,index),NA)
 
 def rows(key):
-    result = []
-    b = create_string_buffer(256)
-    for i in range(100):
-        n = m.metric_text(key, i, b, len(b))
-        if n == 0:
-            return result
-        result.append(b.raw[:n].decode())
-    raise AssertionError("unbounded rows")
+    return m.current[1].get(key,[])
 
-
-def sample(ms, reset=0):
-    m.metrics_collect(c_uint64(ms), reset)
-    m.metrics_publish()
-    m.metrics_acquire()
-
+def sample(ms,reset=0):
+    m.metrics_collect(ms,reset)
 
 data("proc/stat", "cpu 100 0 0 500 0 0 0 0 100 0\ncpu0 100 0 0 400")
 data("proc/meminfo", "MemTotal: 30000 kB\nMemAvailable: 18600 kB\nCached: 6200 kB")
@@ -57,11 +74,7 @@ sample(1000, 1)
 assert get(0) == NA and get(1) == 38 and get(13) == 6200 and get(27) == 6200
 assert get(7) == 133 and get(8) == 987 and get(9) == NA
 data("proc/stat", "cpu 110 0 0 650 0 0 0 0 110 0\ncpu0 110 0 0 400")
-m.metrics_collect(2000, 0)
-assert m.metric_staged(0, 0) == 6 and get(0) == NA
-m.metrics_publish()
-assert get(0) == NA
-m.metrics_acquire()
+sample(2000)
 assert get(0) == 6 and get(17) == 1 and get(18) == 100 and get(18, 1) == NA
 sample(3000, 1)
 assert get(0) == NA
@@ -232,37 +245,23 @@ sample(172000)
 assert get(18,1)==100 and get(30,1)==2
 print("PASS non-contiguous processor identifiers")
 
+m.metrics_shutdown()
 with TemporaryDirectory() as prod_dir:
     os.chdir(prod_dir)
-    src_code = (project / "metrics.c").read_text().replace('#define ROOT ""', '#define ROOT "."')
-    subprocess.run([os.environ.get("CC", "cc"), "-shared", "-fPIC", "-Wall", "-Wextra",
-                    "-Werror", "-I", str(project), "-x", "c", "-", "-o", "libprod.so"],
-                   input=src_code, text=True, check=True)
-    pm = CDLL("./libprod.so")
-    pm.metric_staged.argtypes = (c_uint64, c_uint64)
-    pm.metric_staged.restype = c_uint64
-    pm.metric_text.argtypes = (c_uint64, c_uint64, c_void_p, c_size_t)
-    pm.metric_text.restype = c_uint64
-
+    pm=Collector()
     def psample(t, reset=0):
         pm.metrics_collect(t, reset)
-        pm.metrics_publish()
-        pm.metrics_acquire()
 
     def pget(key, idx=0):
-        return pm.metric_staged(key, idx)
+        return pm.current[0].get((key,idx),NA)
 
     def prows(page):
-        out = []
-        b = create_string_buffer(256)
-        for i in range(64):
-            n = pm.metric_text(page, i, b, 256)
-            if not n:
-                break
-            out.append(b.raw[:n].decode())
-        return out
+        return pm.current[1].get(page, [])
 
-    fd_before = len(os.listdir("/proc/self/fd"))
+    def descriptor_count():
+        return len(os.listdir(f"/proc/{pm.child.pid}/fd"))
+
+    fd_before = descriptor_count()
     h0 = "sys/class/hwmon/hwmon0/"
     data(h0 + "name", "coretemp")
     for i in range(1, 18):
@@ -403,14 +402,14 @@ with TemporaryDirectory() as prod_dir:
     psample(41000)
     assert pget(2) == other_gpu
 
-    fds_before_churn = len(os.listdir("/proc/self/fd"))
+    fds_before_churn = descriptor_count()
     data("sys/block/sdb/diskseq", 9)
     data("proc/diskstats", "8 16 sdb 10 0 100 0 10 0 100 0 0 0 0 0 0 0 0 0 0")
     psample(42000)
     data("proc/diskstats", "")
     shutil.rmtree("sys/block/sdb")
     psample(43000)
-    assert len(os.listdir("/proc/self/fd")) <= fds_before_churn
+    assert descriptor_count() <= fds_before_churn
 
     data("sys/block/sda/diskseq", 123)
     huge = "\n".join(f"7 {i} loop{i} 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0" for i in range(85000))
@@ -466,6 +465,6 @@ with TemporaryDirectory() as prod_dir:
     psample(55000)
     assert pget(1) == 20 and pget(9) == 0
 
+    assert descriptor_count() <= fd_before
     pm.metrics_shutdown()
-    assert len(os.listdir("/proc/self/fd")) <= fd_before
     print("PASS production metric caches, recovery, scaling and shutdown")

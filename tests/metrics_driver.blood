@@ -1,0 +1,22 @@
+namespace vitals
+fn driver() needs {Kernel,std.sys.Fs,std.sys.Stdio} fails {std.sys.IoError}{
+    let c=Counters{}
+    let request=Vec.filled<u64>(2,0)
+    let ctx=Live{}
+    loop{
+        if Kernel.take(0,mut request,16)!=16{break}
+        if request[1]!=0{c=Counters{}}
+        ctx.data=collect_metrics(mut c,request[0])
+        for k in 0..32{
+            let count=if k==18||k==19||k==30{hi(1,ctx.data.cores.len())}else{1u64}
+            for i in 0..count{std.sys.Stdio.write_out("V $k $i ${reading(ctx,k,i)}\n")?}
+            for i in 0..256{
+                let s=info(ctx,k,i)
+                if s.is_empty(){break}
+                std.sys.Stdio.write_out("T $k $s\n")?
+            }
+        }
+        std.sys.Stdio.write_out("END\n")?
+    }
+}
+pub fn main() fails {std.sys.IoError}{provide {std.sys.Host,Kernel}{driver()?}}

@@ -7,4 +7,4 @@ Use one background sampling worker and a UI thread with bounded snapshot deliver
 
 ## Consequences
 
-The sampling worker owns the rolling history so skipped redraws do not discard collected samples. Render on demand and calculate rates from elapsed observation time, preserving gaps across suspension.
+The sampling worker retains pending samples until the UI drains them into rolling history so skipped redraws do not discard collected samples. Render on demand and calculate rates from elapsed observation time, preserving gaps across suspension.

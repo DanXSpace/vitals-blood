@@ -1,0 +1,282 @@
+namespace vitals
+
+@derive(Eq) struct Window {pid:u64,ws:u64,address:str,title:str,name:str}
+struct Process {
+    pid:u64,start:u64,parent:u64,state:u64,name:str,user:str="",uid:u64=std.u64.MAX,
+    kernel:bool=false,ticks:u64,rss:u64,io:u64=std.u64.MAX,cpu:u64=std.u64.MAX,pss:u64=std.u64.MAX,
+    app:bool=false,root:u64=0,members:u64=1,group:bool=false,partial:bool=false,actions:u64=0,
+    windows:Vec<Window> = []
+}
+@derive(Copy) struct Baseline {app:bool=false,start:u64,uid:u64,ticks:u64,io:u64}
+struct Previous {clients:Vec<Window> = [],time:u64=0,rows:Map<u64,Baseline> = Map.new<u64,Baseline>()}
+fn field(ctx:Live,i:u64,k:u64)->u64{proc_field(ctx,i,k,0)}
+fn proc_field(ctx:Live,i:u64,k:u64,j:u64)->u64{
+    if i>=ctx.tasks.len(){return 0}
+    let p=ctx.tasks[i]
+    match k{
+        0=>p.cpu,1=>if p.pss==std.u64.MAX{p.rss}else{p.pss},2=>p.io,3=>p.pid,4=>p.members,
+        5=>p.windows.len(),6=>if j<p.windows.len(){p.windows[j].ws}else{0},7=>p.start,
+        9=>p.parent,10=>p.root,11=>if p.group{1}else{0},12=>if p.pss!=std.u64.MAX{1}else{0},
+        13=>p.state,14=>p.actions,15=>if p.partial&&p.cpu!=std.u64.MAX{1}else{0},_=>0
+    }
+}
+fn label(ctx:Live,i:u64,k:u64,j:u64)->str{
+    if i>=ctx.tasks.len(){return ""}
+    let p=ctx.tasks[i]
+    if k==1{return p.user.clone()}
+    if k==2&&j<p.windows.len(){return p.windows[j].title.clone()}
+    if k==4&&!p.windows.is_empty(){return p.windows[0].name.clone()}
+    p.name.clone()
+}
+fn eligible(p:Process,uid:u64,pid:u64)->u64{
+    let mask:u64=if p.windows.is_empty(){0}else{1}
+    if p.group{return mask}
+    mask+=32
+    if p.uid!=uid{return mask}
+    mask+=192
+    if p.pid<=1||p.pid==pid||p.state==90||p.state==88{return mask}
+    let name=lower(p.name)
+    for protected in ["hyprland", "systemd", "systemd-logind", "dbus-daemon", "dbus-broker", "dbus-broker-lau", "hyprlock", "hypridle", "swaylock", "wayland", "gnome-shell", "kwin_wayland", "sway", "uwsm", "login", "greetd", "ssh-agent", "xwayland", "polkitd", "seatd", "xdg-desktop-por", "xdg-document-po", "pipewire", "wireplumber", "omarchy-shell", "quickshell", "start-hyprland", "gnome-keyring-d", "pipewire-pulse", "omarchy-hyprlan", "flatpak-session", "systemd-oomd", "systemd-resolve", "dbus-launch", "gcr-ssh-agent", "xdg-permission-"]{if name==protected{return mask}}
+    mask+6+if p.state==84{16}else{8}
+}
+fn parse_stat(pid:u64,data:str)->Option<Process>{
+    let start:u64=0;let end:u64=0
+    for i in 0..lo(96,data.len()){
+        if data.byte(i)==40&&start==0{start=i+1}
+        if data.byte(i)==41{end=i}
+    }
+    if start==0||end<start||end+2>=data.len()||number(data[0..start-1].trim())!=pid{return .None}
+    let at=end+4
+    let parent:u64=0;let ticks:u64=0;let born:u64=0;let pages:u64=0;let flags:u64=0
+    for field_no in 4..25{
+        if at<data.len()&&data.byte(at)==45{at+=1}
+        let first=at
+        let value:u64=0
+        while at<data.len(){
+            let b=data.byte(at)
+            if b<48||b>57{break}
+            if value>(std.u64.MAX-9)/10{return .None}
+            value=value*10+(b.to_u64()-48)
+            at+=1
+        }
+        if first==at||at>=data.len()||data.byte(at)!=32{return .None}
+        at+=1
+        if field_no==4{parent=value}
+        if field_no==9{flags=value}
+        if field_no==14||field_no==15{
+            if value>=std.u64.MAX-ticks{return .None}
+            ticks+=value
+        }
+        if field_no==22{born=value}
+        if field_no==24{pages=value}
+    }
+    if pages>std.u64.MAX/4{return .None}
+    .Some(Process{pid,start:born,parent,state:data.byte(end+2).to_u64(),name:data[start..end].clone(),ticks,rss:pages*4,kernel:(flags&2097152)!=0})
+}
+fn owner(path:str)->u64 needs {Kernel}{
+    let buf=Vec.filled<u64>(20,0)
+    if Kernel.stats(terminated("$path/stat"),mut buf)!=0{return std.u64.MAX}
+    buf[3]/4294967296
+}
+fn same_task(p:Process)->bool needs {Kernel,std.sys.Fs}{
+    let path="/proc/${p.pid}"
+    let .Some(live)=parse_stat(p.pid,file("$path/stat")) else{return false}
+    live.start==p.start&&owner(path)==p.uid
+}
+fn byte_total(data:str)->u64{
+    let a=std.u64.MAX;let b=std.u64.MAX
+    for line in data.lines(){
+        if line.starts_with("read_bytes:"){a=number(line[11..line.len()].trim())}
+        if line.starts_with("write_bytes:"){b=number(line[12..line.len()].trim())}
+    }
+    if a>=std.u64.MAX-b{std.u64.MAX}else{a+b}
+}
+fn scan_tasks(socket:str,mut handles:Handles,mut old:Previous,stamp:u64)->Vec<Process> needs {Kernel,std.sys.Fs,Ipc}{
+    let rows=Vec.new<Process>()
+    let index=Map.new<u64,u64>()
+    let users=Map.new<u64,str>()
+    for line in file("/etc/passwd").lines(){
+        let w=line.split(":")
+        if w.len()>2{users.insert(number(w[2]),w[0].clone())}
+    }
+    let next=Map.new<u64,Baseline>()
+    let elapsed=sub(stamp,old.time)
+    let uid=Kernel.uid().to_u64()
+    let own_pid=Kernel.pid().to_u64()
+    let limits=Vec.filled<u64>(2,0)
+    let budget=if Kernel.limit(7,mut limits)==0&&limits[0]>=128{lo(2048,limits[0]/4)}else{0u64}
+    let cache=Map.new<u64,Handle>()
+    let buf=Vec.filled<u8>(4096,0)
+    let st=Vec.filled<u64>(20,0)
+    for id in entries("/proc"){
+        let pid=number(id)
+        if pid==0||pid>4194304{continue}
+        let h=handles.by_pid.remove(pid) ?? Handle{}
+        let stat=read_counter(mut h.stat,id,"stat",mut buf)
+        let .Some(p)=parse_stat(pid,stat) else{retire(h);continue}
+        if p.kernel&&h.kernel{p.uid=0}
+        else if Kernel.stats(terminated("/proc/$id/stat"),mut st)==0{p.uid=st[3]/4294967296}
+        if p.uid==std.u64.MAX{retire(h);continue}
+        h.kernel=p.kernel&&p.uid==0
+        p.user=users.get_cloned(p.uid) ?? "${p.uid}"
+        let io=std.u64.MAX
+        if p.uid!=uid||h.born!=p.start{close_fd(h.io);h.io= -1}
+        h.born=p.start
+        if p.uid==uid{io=byte_total(read_counter(mut h.io,id,"io",mut buf))}
+        if cache.len()<budget{cache.insert(pid,h)}else{retire(h)}
+        if old.rows.get_cloned(pid) is .Some(prev){
+            if prev.start==p.start&&prev.uid==p.uid{
+                p.app=prev.app
+                p.cpu=delta(p.ticks,prev.ticks,10000,elapsed)
+                let bps=delta(io,prev.io,1000,elapsed)
+                if bps!=std.u64.MAX{p.io=bps/1024}
+            }
+        }
+        next.insert(pid,Baseline{start:p.start,uid:p.uid,ticks:p.ticks,io})
+        index.insert(pid,rows.len())
+        rows.push(move p)
+    }
+    clear_handles(mut handles)
+    handles.by_pid=move cache
+    old.time=stamp;old.rows=move next
+    let clients=windows(socket,false)
+    old.clients=clients.clone()
+    for win in move clients{
+        let .Some(i)=index.get_cloned(win.pid) else{continue}
+        if same_task(rows[i]){rows[i].app=true;rows[i].windows.push(move win)}
+    }
+    for p in rows{if p.app{let .Some(item)=old.rows.get_cloned(p.pid) else{continue};item.app=true;old.rows.insert(p.pid,item)}}
+    group_tasks(mut rows,index,uid,own_pid)
+    proportional(mut rows,uid)
+    rows
+}
+fn group_tasks(mut rows:Vec<Process>,index:Map<u64,u64>,uid:u64,own_pid:u64){
+    let n=rows.len()
+    let groups=Map.new<u64,u64>()
+    for i in 0..n{
+        if !rows[i].app{continue}
+        let g=rows[i].clone()
+        g.group=true;g.root=g.pid;g.members=0;g.rss=0;g.io=0;g.cpu=std.u64.MAX
+        if !g.windows.is_empty()&&!g.windows[0].name.is_empty(){g.name=g.windows[0].name.clone()}
+        groups.insert(g.pid,rows.len())
+        rows.push(move g)
+    }
+    for i in 0..n{
+        let root=i
+        for depth in 0..64{
+            if rows[root].app{break}
+            let .Some(parent)=index.get_cloned(rows[root].parent) else{break}
+            if rows[parent].uid!=rows[i].uid||rows[parent].start>rows[i].start{break}
+            root=parent
+        }
+        let pid=if rows[root].root!=0{rows[root].root}else{rows[root].pid}
+        let .Some(j)=groups.get_cloned(pid) else{continue}
+        rows[i].root=pid
+        let wins=rows[j].windows.clone()
+        rows[i].windows=move wins
+        let cpu=rows[i].cpu;let io=rows[i].io;let rss=rows[i].rss
+        rows[j].members+=1
+        if cpu==std.u64.MAX{rows[j].partial=true}
+        else if rows[j].cpu==std.u64.MAX{rows[j].cpu=cpu}else{rows[j].cpu+=cpu}
+        if io>=std.u64.MAX-rows[j].io{rows[j].io=std.u64.MAX}else{rows[j].io+=io}
+        rows[j].rss+=rss
+    }
+    for p in mut rows{let mask=eligible(p,uid,own_pid);p.actions=mask}
+}
+fn open_location(pid:u64)->(u64,str) needs {Desktop,Kernel}{
+    let buf=Vec.filled<u8>(4096,0)
+    let n=Kernel.link(terminated("/proc/$pid/exe"),mut buf,4096)
+    if n<=0||n>=4096||buf[0]!=47{return (0,"Executable unavailable")}
+    let end:u64=0
+    for i in 0..n.to_u64(){if buf[i]==47{end=i+1}}
+    let url=std.bytes.of_str("file://")
+    let hex="0123456789ABCDEF"
+    for i in 0..end{
+        let b=buf[i]
+        if b==47||b==45||b==46||b==95||b>=48&&b<=57||b>=65&&b<=90||b>=97&&b<=122{url.push(b)}
+        else{url.push(37);url.push(hex.byte(b.to_u64()/16));url.push(hex.byte(b.to_u64()%16))}
+    }
+    url.push(0)
+    if Desktop.url(url){(1,"Opened location")}else{(0,"Open location failed")}
+}
+fn perform(tasks:Vec<Process>,i:u64,j:u64,op:u64)->(u64,str) needs {Desktop,Kernel,Ipc,std.sys.Fs,std.sys.Env}{
+    if i>=tasks.len()||op>7{return (0,"Unavailable selection")}
+    let p=tasks[i]
+    let bits:Vec<u64> = [1,2,4,8,16,32,64,128]
+    if p.actions/bits[op]%2==0{return (0,"Unavailable or protected")}
+    if op==0{
+        if j>=p.windows.len(){return (0,"Missing window")}
+        return focus(tasks,p.windows[j])
+    }
+    let pin=Kernel.pin(p.pid.to_i32(),0)
+    if pin<0{return (0,"Cannot pin process. Refresh.")}
+    defer close_fd(pin)
+    let path="/proc/${p.pid}"
+    let .Some(live)=parse_stat(p.pid,file("$path/stat")) else{return (0,"Process exited")}
+    live.uid=owner(path)
+    if live.start!=p.start||live.uid!=p.uid||eligible(live,Kernel.uid().to_u64(),Kernel.pid().to_u64())/bits[op]%2==0{return (0,"Process changed or protected")}
+    if op<=4{
+        let signals:Vec<i32> = [0,15,9,19,18]
+        if Kernel.signal(pin,signals[op],0,0)==0{return (1,"Signal sent")}
+        return (0,"Denied or process exited")
+    }
+    if op==7{return open_location(p.pid)}
+    let data=terminated("${p.pid}")
+    if op==6{
+        let fd=Kernel.open(terminated("$path/cmdline"),0x80000)
+        if fd<0{return (0,"Command line unavailable")}
+        defer close_fd(fd)
+        data=Vec.filled<u8>(65536,0)
+        let n=Kernel.pread(fd,mut data,65535,0)
+        if n<=0||n>=65535||!same_task(p){return (0,"Missing or oversized command line")}
+        for k in 0..n.to_u64()-1{if data[k]==0{data[k]=32}}
+    }
+    let ok=Desktop.clipboard(data)
+    for b in mut data{b=0}
+    if ok{(1,"Copied")}else{(0,"Clipboard unavailable")}
+}
+
+@derive(Copy) struct Handle {stat:i32= -1,io:i32= -1,kernel:bool=false,born:u64=0}
+struct Handles {by_pid:Map<u64,Handle> = Map.new<u64,Handle>()}
+fn retire(h:Handle) needs {Kernel}{close_fd(h.stat);close_fd(h.io)}
+fn clear_handles(mut h:Handles) needs {Kernel}{
+    for pair in h.by_pid.entries(){let (_,item)=pair;retire(item)}
+    h.by_pid=Map.new<u64,Handle>()
+}
+fn read_counter(mut fd:i32,id:str,key:str,mut buf:Vec<u8>)->str needs {Kernel}{
+    for attempt in 0..2{
+        if fd<0{fd=Kernel.open(terminated("/proc/$id/$key"),0x80000)}
+        if fd<0{return ""}
+        let cap=buf.len();let n=Kernel.pread(fd,mut buf,cap,0)
+        if n>0&&n.to_u64()<buf.len(){return std.text.from_utf8_slice(buf[0..n.to_u64()]) ?? ""}
+        close_fd(fd);fd= -1
+    }
+    ""
+}
+fn proportional(mut rows:Vec<Process>,uid:u64) needs {Kernel,std.sys.Fs}{
+    let start=Timespec{}
+    let _=Kernel.clock(1,mut start)
+    for j in 0..rows.len(){
+        if !rows[j].group||rows[j].rss>=131072||rows[j].uid!=uid{continue}
+        let root=rows[j].root
+        let total:u64=0
+        for i in 0..rows.len(){
+            if rows[i].group||rows[i].root!=root{continue}
+            let t=Timespec{}
+            let _=Kernel.clock(1,mut t)
+            if t.sec!=start.sec||t.ns>start.ns+200000{return}
+            if !same_task(rows[i]){total=std.u64.MAX;break}
+            let value=std.u64.MAX
+            for line in file("/proc/${rows[i].pid}/smaps_rollup").lines(){
+                if line.starts_with("Pss:"){
+                    let w=words(line)
+                    if w.len()>=2{value=number(w[1])}
+                    break
+                }
+            }
+            if value>=std.u64.MAX-total{total=std.u64.MAX;break}
+            rows[i].pss=value;total+=value
+        }
+        rows[j].pss=total
+    }
+}

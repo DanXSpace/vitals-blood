@@ -1,0 +1,222 @@
+namespace vitals
+extern service Desktop {
+    fn load_png(@ptr path:[u8])->u64="cairo_image_surface_create_from_png"
+    fn surface_status(image:u64)->i32="cairo_surface_status"
+    fn image_width(image:u64)->i32="cairo_image_surface_get_width"
+    fn image_height(image:u64)->i32="cairo_image_surface_get_height"
+    fn save(cr:u64)="cairo_save"
+    fn restore(cr:u64)="cairo_restore"
+    fn translate(cr:u64,x:f64,y:f64)="cairo_translate"
+    fn source(cr:u64,image:u64,x:f64,y:f64)="cairo_set_source_surface"
+    fn reload()->i32="FcInitReinitialize"
+    fn flush(image:u64)="cairo_surface_flush"
+    fn clip(cr:u64)="cairo_clip"
+    fn power(v:f64,e:f64)->f64="pow"
+    fn quit()="SDL_Quit"
+    fn clipboard(@ptr data:[u8])->bool="SDL_SetClipboardText"
+    fn url(@ptr data:[u8])->bool="SDL_OpenURL"
+    fn hint(name:std.ffi.CStr,value:std.ffi.CStr,priority:i32)->bool="SDL_SetHintWithPriority"
+    fn init(flags:u32)->bool="SDL_Init"
+    fn window(title:std.ffi.CStr,w:i32,h:i32,flags:u64)->u64="SDL_CreateWindow"
+    fn min_size(window:u64,w:i32,h:i32)->bool="SDL_SetWindowMinimumSize"
+    fn destroy(window:u64)="SDL_DestroyWindow"
+    fn props(window:u64)->u32="SDL_GetWindowProperties"
+    fn pointer(props:u32,key:std.ffi.CStr,fallback:u64)->u64="SDL_GetPointerProperty"
+    fn size(window:u64,@ptr mut w:[i32],@ptr mut h:[i32])->bool="SDL_GetWindowSize"
+    fn pixels(window:u64,@ptr mut w:[i32],@ptr mut h:[i32])->bool="SDL_GetWindowSizeInPixels"
+    fn event(@ptr mut data:[u64])->bool="SDL_PollEvent"
+    fn start_input(window:u64)->bool="SDL_StartTextInput"
+    fn stop_input(window:u64)->bool="SDL_StopTextInput"
+    fn input_active(window:u64)->bool="SDL_TextInputActive"
+    fn as_float(@ptr mut dst:[f32],@ptr src:[u64],bytes:u64)->u64="memcpy"
+    fn surface(addr:u64,format:i32,width:i32,height:i32,stride:i32)->u64="cairo_image_surface_create_for_data"
+    fn release(surface:u64)="cairo_surface_destroy"
+    fn context(surface:u64)->u64="cairo_create"
+    fn status(cr:u64)->i32="cairo_status"
+    fn drop_context(cr:u64)="cairo_destroy"
+    fn scale(cr:u64,x:f64,y:f64)="cairo_scale"
+    fn ink(cr:u64,r:f64,g:f64,b:f64,a:f64)="cairo_set_source_rgba"
+    fn fill(cr:u64)="cairo_fill"
+    fn rect(cr:u64,x:f64,y:f64,w:f64,h:f64)="cairo_rectangle"
+    fn paint(cr:u64)="cairo_paint"
+    fn font(cr:u64,name:std.ffi.CStr,slant:i32,weight:i32)="cairo_select_font_face"
+    fn scaled(cr:u64)->u64="cairo_get_scaled_font"
+    fn use_font(cr:u64,font:u64)="cairo_set_scaled_font"
+    fn hold_font(font:u64)->u64="cairo_scaled_font_reference"
+    fn free_font(font:u64)="cairo_scaled_font_destroy"
+    fn font_size(cr:u64,size:f64)="cairo_set_font_size"
+    fn text(cr:u64,@ptr data:[u8])="cairo_show_text"
+    fn move_to(cr:u64,x:f64,y:f64)="cairo_move_to"
+    fn line_to(cr:u64,x:f64,y:f64)="cairo_line_to"
+    fn line_width(cr:u64,n:f64)="cairo_set_line_width"
+    fn stroke(cr:u64)="cairo_stroke_preserve"
+    fn antialias(cr:u64,mode:i32)="cairo_set_antialias"
+}
+fn ink(ctx:Live,c:u64,opacity:f64) needs {Desktop}{
+    let rgb=ctx.palette[c%10]
+    let alpha=if c==18{0.09}else if c==8{0.25}else if c==11{0.86}else{1.0}
+    Desktop.ink(ctx.cr,(rgb/65536).to_f64()/255.0,(rgb/256%256).to_f64()/255.0,(rgb%256).to_f64()/255.0,opacity*alpha)
+}
+fn paint_text(ctx:Live,x:u64,y:u64,n:u64,c:u64,s:str) needs {Desktop}{
+    ink(ctx,c,1.0)
+    Desktop.move_to(ctx.cr,x.to_f64(),y.to_f64())
+    if n<ctx.fonts.len()&&ctx.fonts[n]!=0{Desktop.use_font(ctx.cr,ctx.fonts[n])}else{Desktop.font_size(ctx.cr,n.to_f64())}
+    Desktop.text(ctx.cr,terminated(s))
+}
+fn fill_box(ctx:Live,x:u64,y:u64,w:u64,h:u64,c:u64) needs {Desktop}{
+    ink(ctx,c,1.0)
+    Desktop.rect(ctx.cr,x.to_f64(),y.to_f64(),w.to_f64(),h.to_f64())
+    Desktop.fill(ctx.cr)
+}
+fn draw_plot(ctx:Live,x:u64,y:u64,w:u64,h:u64,c:u64,data:Vec<u64>,next:u64) needs {Desktop}{
+    if data.is_empty()||w==0||h==0{return}
+    let cr=ctx.cr
+    ink(ctx,1,0.1)
+    for j in 1..4{Desktop.rect(cr,x.to_f64(),(y+h*j/4).to_f64(),w.to_f64(),1.0)}
+    Desktop.fill(cr)
+    Desktop.line_width(cr,1.7)
+    let dx=w.to_f64()/hi(data.len()-1,1).to_f64()
+    let i:u64=0
+    while i<data.len(){
+        let start=i
+        Desktop.antialias(cr,4)
+        while i<data.len()&&data[i]<=100{
+            let px=x.to_f64()+dx*i.to_f64()
+            let py=y.to_f64()+h.to_f64()*(1.0-data[i].to_f64()/100.0)
+            if i==start{Desktop.move_to(cr,px,py)}else{Desktop.line_to(cr,px,py)}
+            i+=1
+            if i==start+1&&(i==data.len()||data[i]>100){Desktop.line_to(cr,px-1.5,py)}
+        }
+        if i>start{
+            ink(ctx,c,1.0);Desktop.stroke(cr)
+            Desktop.line_to(cr,x.to_f64()+dx*(i-1).to_f64(),(y+h).to_f64())
+            Desktop.line_to(cr,x.to_f64()+dx*start.to_f64(),(y+h).to_f64())
+            Desktop.antialias(cr,1);ink(ctx,c,0.19);Desktop.fill(cr)
+        }
+        i+=1
+    }
+    Desktop.antialias(cr,0)
+}
+fn draw_icon(ctx:Live,x:u64,y:u64,n:u64,c:u64,s:str) needs {Desktop}{
+    let image=ctx.icons.get_cloned(s) ?? 0
+    if image==0{
+        fill_box(ctx,x+n/5,y+n/5,n*3/5,n*3/5,c)
+        return
+    }
+    Desktop.save(ctx.cr)
+    Desktop.translate(ctx.cr,x.to_f64(),y.to_f64())
+    Desktop.scale(ctx.cr,n.to_f64()/Desktop.image_width(image).to_f64(),n.to_f64()/Desktop.image_height(image).to_f64())
+    Desktop.source(ctx.cr,image,0.0,0.0)
+    Desktop.paint(ctx.cr)
+    Desktop.restore(ctx.cr)
+}
+fn lookup_icon(s:str)->u64 needs {Desktop}{
+    if s.is_empty()||s.starts_with(".")||s.len()>95{return 0}
+    for i in 0..s.len(){
+        let b=s.byte(i)
+        if !(b>=48&&b<=57||b>=65&&b<=90||b>=97&&b<=122||b==45||b==46||b==95||b==43){return 0}
+    }
+    for dir in ["icons/hicolor/32x32/apps","icons/hicolor/48x48/apps","icons/hicolor/64x64/apps","pixmaps"]{
+        let image=Desktop.load_png(terminated("/usr/share/$dir/$s.png"))
+        if Desktop.surface_status(image)==0&&Desktop.image_width(image)>0&&Desktop.image_height(image)>0&&
+            Desktop.image_width(image)<=128&&Desktop.image_height(image)<=128{return image}
+        Desktop.release(image)
+    }
+    0
+}
+fn clear_icons(mut ctx:Live) needs {Desktop}{
+    for item in ctx.icons.entries(){let (_,image)=item;if image!=0{Desktop.release(image)}}
+    ctx.icons=Map.new<str,u64>()
+}
+fn cache_icons(mut ctx:Live,ops:Vec<Paint>) needs {Desktop}{
+    for op in ops{
+        if op.kind!=3||ctx.icons.contains(op.label){continue}
+        if ctx.icons.len()>=24{clear_icons(mut ctx)}
+        ctx.icons.insert(op.label.clone(),lookup_icon(op.label))
+    }
+}
+fn typing(ctx:Live,on:u64) needs {Desktop}{
+    if on==1{let _=Desktop.start_input(ctx.window)}else{let _=Desktop.stop_input(ctx.window)}
+}
+fn palette()->Vec<u64> needs {Desktop,std.sys.Fs,std.sys.Env}{
+    let out:Vec<u64> = [0x1a1b26,0xc0caf5,0x7aa2f7,0xbb9af7,0x9ece6a,0xff9e64,0x7dcfff,0x7aa2f7,0x414868,0xf7768e]
+    let keys:Vec<str> = ["background","foreground","blue","magenta","green","orange","cyan","accent","muted","red"]
+    let home=std.os.env("HOME") ?? ""
+    let base=std.os.env("XDG_STATE_HOME") ?? "$home/.local/state"
+    for line in file("$base/omarchy/current/theme/colors.toml").lines(){
+        let pair=line.split("=")
+        if pair.len()!=2{continue}
+        let hex=lower(pair[1].trim().replace("\"","").replace("#",""))
+        if hex.len()!=6{continue}
+        let rgb:u64=0
+        for i in 0..6{
+            let b=hex.byte(i).to_u64()
+            if b>=48&&b<=57{rgb=rgb*16+b-48}
+            else if b>=97&&b<=102{rgb=rgb*16+b-87}
+            else{rgb=16777216;break}
+        }
+        if rgb<16777216{for k in 0..10{if pair[0].trim()==keys[k]{out[k]=rgb}}}
+    }
+    contrast(mut out)
+    out
+}
+fn translate(mut ctx:Live,e:Vec<u64>,zoom:u64)->u64 needs {Desktop,Ipc}{
+    let code=e[0]%4294967296
+    match code{
+        0x100|0x210=>1,
+        0x206|0x207|0x214=>2,
+        0x203|0x209|0x216=>5,
+        0x202|0x204|0x20b|0x20e=>6,
+        0x300=>{
+            let key=e[3]/4294967296
+            let mods=e[4]%65536
+            match key{
+                8|9|13|27=>key,1073741912=>13,1073741906=>128,1073741905=>129,
+                1073741904=>130,1073741903=>131,1073741899=>132,1073741902=>133,
+                _=>{
+                    if Desktop.input_active(ctx.window)||(mods&0xfc0)!=0{return 0}
+                    if e[4]/1099511627776%256!=0&&key!=104&&key!=106&&key!=107&&key!=108{return 0}
+                    if key==47&&mods%4!=0{return 63}
+                    if key>=32&&key<=126{key}else{0}
+                }
+            }
+        },
+        0x303=>{ctx.input=c_text(e[3],512);136},
+        0x400|0x401|0x403=>{
+            let f=Vec.filled<f32>(32,0.0)
+            let _=Desktop.as_float(mut f,e,128)
+            if code==0x403{return if f[7]>0.0{134}else if f[7]<0.0{135}else{0}}
+            if code==0x401&&e[3]%256!=1{return 0}
+            if f[7]<0.0||f[8]<0.0||f[7]>=50000.0||f[8]>=50000.0{return 0}
+            let scale=100.0/zoom.to_f64()
+            let origin:u64=if code==0x401{10000000000}else{20000000000}
+            origin+(f[8].to_f64()*scale).to_u64()*100000+(f[7].to_f64()*scale).to_u64()
+        },
+        _=>0
+    }
+}
+fn linear(v:u64)->f64 needs {Desktop}{
+    let x=(v%256).to_f64()/255.0
+    if x<=0.04045{x/12.92}else{Desktop.power((x+0.055)/1.055,2.4)}
+}
+fn luminance(c:u64)->f64 needs {Desktop}{
+    0.2126*linear(c/65536)+0.7152*linear(c/256)+0.0722*linear(c)
+}
+fn contrast(mut colours:Vec<u64>) needs {Desktop}{
+    let bg=luminance(colours[0])
+    let target:u64=if bg>0.179{0}else{255}
+    for i in 1..10{
+        let orig=colours[i]
+        for k in 1..33{
+            let v=luminance(colours[i])
+            if v+0.05>=(bg+0.05)*6.0||bg+0.05>=(v+0.05)*6.0{break}
+            let rgb:u64=0
+            for scale in [1u64,256,65536]{rgb+=((orig/scale%256*(32-k)+target*k)/32)*scale}
+            colours[i]=rgb
+        }
+    }
+}
+fn free_fonts(mut ctx:Live) needs {Desktop}{
+    for font in ctx.fonts{if font!=0{Desktop.free_font(font)}}
+    ctx.fonts.clear()
+}

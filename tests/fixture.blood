@@ -1,0 +1,80 @@
+namespace vitals
+fn env(name:str)->str needs {std.sys.Env}{std.os.env(name) ?? ""}
+fn enabled(name:str)->bool needs {std.sys.Env}{!env(name).is_empty()}
+fn fake_action(tasks:Vec<Process>,i:u64,j:u64,op:u64)->(u64,str){
+    if op==0&&j==1{(1,"ACTION Focus verified")}else{(1,"ACTION Sent $op")}
+}
+fn fixture_tasks(frame:u64)->Vec<Process> needs {std.sys.Env}{
+    let tree=enabled("TREE")
+    let count:u64=if tree{5}else if enabled("STRESS"){1000}else if enabled("GONE")&&frame>=2{2}else{3}
+    let tasks=Vec.new<Process>()
+    for i in 0..count{
+        let p=Process{pid:if i>2{i+1000}else if i==2{55}else{42},start:123,parent:1,state:83,
+            name:if i==2{"Other"}else{"Browser"},user:"alex",ticks:0,rss:0,pss:if i==2{100}else{4194304},
+            io:0,cpu:if enabled("CORE"){2000}else if i==2{15}else{360},group:i==0,partial:i==0&&enabled("PARTIAL"),
+            actions:if i==0{1}else{255}}
+        if i<2{
+            p.root=42
+            p.windows.push(Window{pid:42,ws:1,address:"0xa",title:"News",name:"Browser"})
+            if !enabled("EXCLUSIVE"){p.windows.push(Window{pid:42,ws:3,address:"0xb",title:"Editor",name:"Browser"})}
+        }
+        if tree&&i>2{p.name=if i==3{"Child"}else{"Parent"};p.root=42;p.parent=if i==3{1004}else{42}}
+        tasks.push(move p)
+    }
+    tasks
+}
+fn observation(t:u64,trace:Vec<str>)->Point needs {std.sys.Env}{
+    let v=Vec.filled<u64>(32,0)
+    let stamp=85000+t*1000
+    let alert=env("ALERT");let pressure=env("PRESSURE")
+    if enabled("GAP")&&t>=15{stamp+=60000}
+    v[26]=if enabled("LOW")&&!(enabled("GAP")&&t>=30&&t<46){3}else{50}
+    if alert=="escalate"{v[26]=if t<20{8}else if t<35||t>=55{3}else{45}}
+    if alert=="switch"{v[26]=if t<20{8}else{7}}
+    if alert=="recover"{v[26]=if t<20{3}else{45}}
+    if alert=="two-sensors"||alert=="thermal"&&t<10{v[21]=1}
+    if !pressure.is_empty(){
+        v[0]=97;v[21]=std.u64.MAX
+        if pressure=="cpu"{v[8]=700}
+        if pressure=="memory"&&t<13{v[9]=240}
+        if pressure=="io"{v[10]=800}
+        v[27]=if t<13{420}else{4800}
+    }
+    if pressure=="recorded"{
+        let w=trace[t+1].split(",")
+        stamp=number(w[1]);v[0]=number(w[2]);v[8]=number(w[3]);v[9]=number(w[4]);v[10]=number(w[5]);v[27]=number(w[6])
+    }
+    Point{at:stamp,values:move v,mount:if alert.is_empty(){""}else if t<20||alert=="escalate"{"/data"}else{"/home"},
+        sensor:if t<10{"10/1"}else{"11/1"},alarm:"k10temp Tctl   ${96+t} C / 95 C"}
+}
+fn fixture() needs {Desktop,Kernel,Ipc,std.sys.Fs,std.sys.Env,std.sys.Stdio} fails {std.sys.IoError}{
+    let ctx=Live{width:number(env("WIDTH")),height:number(env("HEIGHT")),seen:true,data:empty_metrics(),
+        input:std.os.env("VITALS_TEST_QUERY") ?? "browser cpu:>10 mem:>1GiB workspace:3"}
+    let s=create(preferences())
+    s.ready=true
+    let keys=env("EVENTS").split(",")
+    let trace=file("guest.csv").lines()
+    for j in 0..6{ctx.data.pages[j].push("Detail $j")}
+    ctx.data.values[7]=1800;ctx.data.values[11]=31457280
+    ctx.data.values[17]=16
+    for j in 0..16{ctx.data.cores.push(Core{id:j,usage:0,mhz:0})}
+    for t in 0..=keys.len(){
+        append_point(mut ctx,observation(t,trace))
+        if !s.paused&&(s.mode==.Browse||s.mode==.Search){
+            ctx.tasks=fixture_tasks(t)
+            rebuild(ctx,mut s)
+            diagnose(ctx,mut s)
+        }
+        let ops=Vec.new<Paint>()
+        if enabled("BUSY")&&t>=3&&t<=5{s.rendered=false}
+        else{
+            draw(mut ops,ctx,mut s)
+            std.sys.Stdio.write_out("FRAME\n")?
+            for op in ops{if op.kind==1{std.sys.Stdio.write_out("${op.label}\n")?}}
+        }
+        if t<keys.len(){let _=handle(ctx,mut s,number(keys[t]))}
+    }
+}
+pub fn main() fails {std.sys.IoError}{
+    provide {std.sys.Host,Desktop,Kernel,Ipc}{fixture()?}
+}

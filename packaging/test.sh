@@ -10,11 +10,16 @@ fixture)
   mkdir -p "$work/project/src" "$work/project/tests"
   cp -r packaging "$work/project/"
   cd "$work/project"
-  printf '#include <stdio.h>\nint main(void) { puts("fixture"); }\n' >src/main.c
-  printf 'build: src/main.c\n\tmkdir -p build\n\tcc -o build/vitals-blood src/main.c\n.PHONY: build\n' >Makefile
+  cat >src/main.blood <<'EOF'
+namespace fixture
+pub fn main() fails {std.sys.IoError}{
+    provide {std.sys.Host}{std.sys.Stdio.write_out("fixture\n")?}
+}
+EOF
+  printf 'build: src/main.blood\n\tmkdir -p build\n\tcd src && blood build -o ../build/vitals-blood\n.PHONY: build\n' >Makefile
   echo fixture >README.md
   echo MIT >LICENSE
-  printf 'version: "1.0.0"\n' >src/package.blood
+  printf 'Package { name: "fixture", version: "1.0.0", toolchain: "0.0.25", entry: "fixture.main" }\n' >src/package.blood
   make build
   ;;
 project)

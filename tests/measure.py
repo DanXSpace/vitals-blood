@@ -3,7 +3,7 @@
 
 Leave the test tile visible and untouched. Output is JSON Lines on stdout.
 Launch-to-map is a proxy, not a cold-start or first-usable-frame measurement.
-Use src/tests/host-present.sh --app for compositor presentation timestamps.
+Use tests/present.sh for compositor presentation timestamps.
 """
 import argparse
 import hashlib

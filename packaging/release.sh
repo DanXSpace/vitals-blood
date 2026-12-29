@@ -22,14 +22,14 @@ cp -r packaging "$src/"
 cp packaging/{stage.sh,vitals-blood.desktop,vitals-blood.svg} "$bin/packaging/"
 cp build/vitals-blood "$bin/build/"
 shopt -s nullglob
-cp src/*.{c,h,blood,lock} "$src/src/"
-for item in src/tests tests/*.{c,h,py,sh,blood,tsv} tests/fixtures tests/pressure tests/hardware docs GLOSSARY.md decisions.tsv; do
+cp src/*.{blood,lock} "$src/src/"
+for item in tests/guest tests/*.{py,sh,blood,tsv} tests/fixtures tests/pressure tests/hardware docs GLOSSARY.md decisions.tsv; do
   if [[ -e $item ]]; then cp -r --parents "$item" "$src/"; fi
 done
 if [[ -f SPEC.md ]]; then cp -L SPEC.md "$src/"; fi
 if [[ -d tools ]]; then
   mkdir -p "$src/tools"
-  for item in tools/*.{c,py,sh}; do cp "$item" "$src/tools/"; done
+  for item in tools/*.{py,sh}; do cp "$item" "$src/tools/"; done
 fi
 for package in vitals-blood vitals-blood-bin; do
   dir=$name

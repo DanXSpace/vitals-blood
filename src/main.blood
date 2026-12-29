@@ -8,38 +8,111 @@ fn preferences() -> Config needs {std.sys.Env,std.sys.Fs} {
     parse_config(data)
 }
 
-fn run()->u8 needs {Host,std.sys.Env,std.sys.Fs} {
-    let cfg=preferences()
-    if Host.launch(cfg.period,cfg.minutes)==0{return 2}
-    defer Host.stop()
-    if Host.start()==0{return 1}
-    defer Host.finish()
-    Host.zoom(cfg.font*100/14)
-    let s=create(move cfg)
+fn session(move config:Config,window:u64,mut screen:Screen,lock:std.sync.Mutex<Delivery>,ready:i32,control:i32) needs {Desktop,Wayland,Kernel,Ipc,std.sys.Fs,std.sys.Env}{
+    let ctx=Live{window,period:config.period,span:config.minutes*60000,palette:palette()}
+    defer free_fonts(mut ctx)
+    defer clear_icons(mut ctx)
+    let home=std.os.env("HOME") ?? ""
+    let config_home=std.os.env("XDG_CONFIG_HOME") ?? "$home/.config"
+    let state=std.os.env("XDG_STATE_HOME") ?? "$home/.local/state"
+    let font_config=terminated("$config_home/fontconfig/fonts.conf")
+    let colours_file=terminated("$state/omarchy/current/theme/colors.toml")
+    let font_stamp=modified(font_config)
+    let colour_stamp=modified(colours_file)
+    let app=create(move config)
     let dirty=true
-    loop {
-        if !s.hidden && !s.paused && (s.mode==.Browse || s.mode==.Search) {
-            let update=Host.acquire()
-            if update>0 {
-                if update==2 || !s.ready {rebuild(mut s)}
-                s.ready=true
-                diagnose(mut s)
+    let theme=now(1)+500
+    loop{
+        if !app.hidden&&!app.paused&&(app.mode==.Browse||app.mode==.Search){
+            let update=acquire(mut ctx,lock)
+            if update>0{
+                if update==2||!app.ready{rebuild(ctx,mut app)}
+                app.ready=true
+                diagnose(ctx,mut app)
                 dirty=true
             }
         }
-        if dirty && s.ready && !s.hidden {draw(mut s);dirty=false}
-        let e=Host.event(if !s.ready{2}else if s.hidden{1500}else if s.transition>0{12}else{1000})
-        if e==0 {
-            if !s.hidden&&s.transition>0{s.transition-=1;dirty=true}
+        if !app.hidden&&now(1)>=theme{
+            let colours=modified(colours_file)
+            if colour_stamp!=colours{
+                ctx.palette=palette()
+                colour_stamp=colours
+                dirty=true
+            }
+            let font=modified(font_config)
+            if font!=font_stamp&&Desktop.reload()!=0{
+                font_stamp=font
+                ctx.scale_x=0.0
+                for b in mut screen.buffers{b.prev.clear()}
+                dirty=true
+            }
+            theme=now(1)+500
+        }
+        if dirty&&app.ready&&!app.hidden{
+            if app.mode==.Inspect||app.mode==.Confirm{ctx.seen=false}
+            dirty=!render(mut ctx,mut app,mut screen)
+        }
+        let delay:u64=if app.hidden{1500}else if dirty||app.transition>0{12}else{500}
+        let e=wait_event(mut ctx,screen,ready,delay)
+        ctx.seen=!dirty&&(screen.ack==0||Wayland.data(screen.ack)==0)
+        if e==0{
+            if !app.hidden&&app.transition>0{app.transition-=1;dirty=true}
             continue
         }
-        if e==1 {break}
-        if e==5 {s.hidden=true;Host.visibility(0);continue}
-        if e==6 {s.hidden=false;Host.visibility(1)}
-        if e>=20000000000 && s.graph.w==0 {continue}
-        if !handle(mut s,e){break}
+        if e==1{break}
+        if e==5||e==6{
+            app.hidden=e==5
+            lock.with {mut d=>d.visible=e==6}
+            wake(control)
+            if app.hidden{continue}
+            dirty=true
+        }
+        if e>=20000000000&&app.graph.w==0{continue}
+        if !handle(ctx,mut app,e){break}
         dirty=true
     }
+}
+fn run()->u8 needs {std.tasks.Tasks,Desktop,Wayland,Kernel,Ipc,std.sys.Fs,std.sys.Env}{
+    let cfg=preferences()
+    let _=Desktop.hint(c"SDL_VIDEO_DRIVER",c"wayland",2)
+    let _=Desktop.hint(c"SDL_VIDEO_WAYLAND_ALLOW_LIBDECOR",c"0",2)
+    let _=Desktop.hint(c"SDL_APP_ID",c"vitals-blood",2)
+    if !Desktop.init(32){return 1}
+    defer Desktop.quit()
+    let window=Desktop.window(c"Vitals for Omarchy",1040,720,0x2020)
+    if window==0{return 1}
+    defer Desktop.destroy(window)
+    let _=Desktop.min_size(window,360,360)
+    let display=Desktop.pointer(Desktop.props(window),c"SDL.window.wayland.display",0)
+    if display==0{return 1}
+    let shm=bind_shm(display)
+    if shm==0{return 1}
+    let screen=Screen{display,shm,buffers:[Buffer{},Buffer{}]}
+    defer release_screen(mut screen)
+    let control=Kernel.event(0,0x80800)
+    defer close_fd(control)
+    let ready=Kernel.event(0,0x80800)
+    defer close_fd(ready)
+    if control<0||ready<0{return 2}
+    let period=cfg.period
+    let socket=socket_path()
+    let lock=std.sync.Mutex.new(Delivery{})
+    scope{
+        let job=fork {worker(socket,lock,period,control,ready)}
+        session(move cfg,window,mut screen,lock,ready,control)
+        lock.with {mut d=>d.quit=true}
+        wake(control)
+        std.tasks.Task.join_ok(move job)
+    }
+    let _=std.sync.Mutex.into_inner(move lock)
     0
 }
-pub fn main()->u8 {provide {std.sys.Host,Host}{run()}}
+pub fn main()->u8{
+    provide {std.sys.Host,std.tasks.PoolTasks,Desktop,Kernel,Wayland,Ipc}{run()}
+}
+
+fn modified(path:Vec<u8>)->(u64,u64,u64) needs {Kernel}{
+    let st=Vec.filled<u64>(20,0)
+    if Kernel.stats(path,mut st)!=0{return (0,0,0)}
+    (st[1],st[11],st[12])
+}

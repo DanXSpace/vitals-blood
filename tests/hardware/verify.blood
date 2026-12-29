@@ -1,0 +1,33 @@
+namespace vitals
+fn verify()->u8 needs {Kernel,Ipc,std.sys.Env,std.sys.Fs,std.sys.Stdio} fails {std.sys.IoError}{
+    if Kernel.uid()==0||!(std.sys.Fs.exists("/exercise") ?? false){return 1}
+    if (std.os.env("CHECK_BATTERY") ?? "")=="1"{
+        let d=empty_metrics()
+        battery(mut d)
+        std.sys.Stdio.write_out("ACPI [${d.battery}]\n")?
+        return if d.values[22]==62&&d.battery.contains("Discharging"){0}else{1}
+    }
+    let handles=Handles{}
+    defer clear_handles(mut handles)
+    let prev=Previous{}
+    for i in 0..8{
+        let before=now(2)
+        let tasks=scan_tasks("",mut handles,mut prev,now(7))
+        let cost=now(2)-before
+        let raw:u64=0;let ready:u64=0;let io:u64=0
+        for p in tasks{
+            assert p.pid>0
+            if p.group{continue}
+            raw+=1
+            if p.cpu!=std.u64.MAX{ready+=1}
+            if p.io!=std.u64.MAX{io+=1}
+        }
+        assert raw>0&&(i==0||ready>raw/2)
+        std.sys.Stdio.write_out("$i $cost ms $raw raw $ready ready $io io\n")?
+        if i<7{let _=Ipc.sleep(2000000)}
+    }
+    0
+}
+pub fn main()->u8 fails {std.sys.IoError}{
+    provide {std.sys.Host,Kernel,Ipc}{verify()?}
+}

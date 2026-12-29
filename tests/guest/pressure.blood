@@ -1,0 +1,72 @@
+namespace guest
+fn value(s:str)->u64{std.num.parse_u64(s) ?? 0}
+fn fields(path:str)->Vec<u64> needs {std.sys.Fs} fails {std.sys.IoError}{
+    let data=std.sys.Fs.read_text(path) ?? ""
+    let lines=data.lines()
+    let nums=Vec.new<u64>()
+    for item in lines[0].split(" "){if !item.is_empty()&&item!="cpu"{nums.push(value(item))}}
+    nums
+}
+fn psi(key:str)->u64 needs {std.sys.Fs}{
+    let raw=std.sys.Fs.read_text("/proc/pressure/$key") ?? ""
+    let parts=raw.split(" ")
+    assert parts.len()>1&&parts[1].starts_with("avg10=")
+    value(parts[1].replace("avg10=","").replace(".",""))
+}
+struct Last {total:u64=0,idle:u64=0}
+fn record(mut last:Last,phase:str) needs {Sys,std.sys.Fs,std.sys.Stdio} fails {std.sys.IoError}{
+    let v=fields("/proc/stat")?
+    let total:u64=0
+    for i in 0..8{total+=v[i]}
+    let rest=v[3]+v[4]
+    let memory=std.sys.Fs.read_text("/proc/meminfo") ?? ""
+    let size:u64=0;let free:u64=0
+    for line in memory.lines(){
+        if line.starts_with("MemTotal:"){size=value(line.replace("MemTotal:","").replace(" kB","").trim())}
+        if line.starts_with("MemAvailable:"){free=value(line.replace("MemAvailable:","").replace(" kB","").trim())}
+    }
+    let clock:Vec<u64> = [0,0]
+    assert Sys.clock(1,mut clock)==0
+    let t=clock[0]*1000+clock[1]/1000000
+    if last.total>0&&total>last.total{
+        let dt=total-last.total
+        let cpu=100-(100*(rest-last.idle)+dt/2)/dt
+        std.sys.Stdio.write_out("TRACE,$phase,$t,$cpu,${psi("cpu")},${psi("memory")},${psi("io")},${10000*free/size}\n")?
+    }
+    last.total=total;last.idle=rest
+}
+fn load(phase:str) needs {Sys}{
+    if phase=="cpu"{while Sys.pid()>0{}}
+    let n:u64=if phase=="io"{65536}else{335544320}
+    let addr=Sys.map(0,n,3,34,-1,0)
+    assert addr!=std.u64.MAX
+    if phase=="io"{
+        let fd=Sys.open(c"/dev/vda",16384)
+        assert fd>=0
+        while Sys.parent()==1{assert Sys.read(fd,addr,n,0)==65536}
+    }
+    while Sys.parent()==1{let _=Sys.fill(addr,1,n)}
+}
+fn record_pressure() needs {Sys,std.sys.Fs,std.sys.Stdio} fails {std.sys.IoError}{
+    assert Sys.swap(c"/dev/vdb",0)==0
+    let last=Last{}
+    record(mut last,"start")?
+    let seconds:Vec<u64> = [4,30,70,25,55,72,55]
+    let phases:Vec<str> = ["quiet","memory","recover1","io","recover2","cpu","recover3"]
+    for i in 0..7{
+        let children=Vec.new<i32>()
+        let count:u64=if i==5{2}else{i%2}
+        for j in 0..count{
+            let pid=Sys.fork_child()
+            assert pid>=0
+            if pid==0{load(phases[i]);Sys.exit_child(1);return}
+            children.push(pid)
+        }
+        for j in 0..seconds[i]{let _=Sys.sleep(1);record(mut last,phases[i])?}
+        for pid in children{
+            let status:Vec<i32> = [0]
+            assert Sys.signal(pid,9)==0&&Sys.wait(pid,mut status,0)==pid&&status[0]==9
+        }
+    }
+    message(c"COMPLETE")
+}

@@ -92,8 +92,8 @@ The core outcome is a trustworthy decision. The user can identify a candidate, i
 
 | Decision | Production contract |
 |---|---|
-| ADR-0001 · Native Wayland | Blood owns monitoring, interaction state and layout. A C adapter provides SDL3 input and window management, Cairo drawing and Wayland shared buffers. Pin the compiler and lock dependencies. Prototype B used Blood 0.0.25. Review upgrades separately. |
-| ADR-0002 · Snapshot delivery | One executable contains a UI thread and a sampling worker. Deliver complete snapshots through bounded communication. Slow rendering may skip superseded snapshots. The worker owns history independently of rendering. |
+| ADR-0001 · Native Wayland | Blood owns monitoring, interaction state and layout. Blood calls SDL3, Cairo and Wayland directly through native bindings. Pin the compiler and lock dependencies. Prototype B used Blood 0.0.25. Review upgrades separately. |
+| ADR-0002 · Snapshot delivery | One executable contains a UI thread and a sampling worker. Deliver complete snapshots through bounded communication. Slow rendering may skip superseded snapshots. The worker retains pending history independently of rendering. |
 | ADR-0003 · Local monitoring | Read Linux metrics directly under current-user permissions. No background service, elevation or monitoring-related disk writes. Keep at most 15 minutes of history in memory. Discard it on exit. |
 | ADR-0004 · Attribution | Count each process in at most one application group. Preserve uncertain matches as unassigned. Keep shared usage distinct from workspace-exclusive totals. |
 | ADR-0005 · Focus | Preserve the inspected identity, revalidate its exact destination before dispatch and confirm the active window afterwards. |

@@ -7,21 +7,17 @@ build:
 check:
 	cd src && $(BLOOD) check
 test: check
-	mkdir -p build
 	cd src && $(BLOOD) test
-	$(CC) -DDELIVERY_FIXTURE -Wl,--wrap=clock_gettime -O2 -pthread tests/delivery.c src/sampler.c -o build/delivery
-	build/delivery
-	python3 src/tests/metrics.py
+	python3 tests/metrics.py
 	python3 tests/app.py
-	src/tests/proc.sh
-	$(CC) -O3 src/tests/host-pixels.c -lSDL3 -lcairo -lfontconfig -lwayland-client -lm -o build/check-pixels
-	build/check-pixels
+	timeout 30 python3 tests/actions.py
+	timeout 30 python3 tests/proc-windows.py
 	python3 tests/replay-pressure.py
 	python3 tests/pressure/replay.py
 smoke: build
-	src/tests/host-check.sh
-	src/tests/proc-hypr.sh
-	$(CC) -O2 src/metrics.c src/tests/metrics-smoke.c -o build/metrics-smoke
-	build/metrics-smoke
+	python3 tests/layout.py
+	python3 tests/endurance.py --seconds 5
 present: build
-	src/tests/host-present.sh --app
+	tests/present.sh
+clean:
+	rm -f build/vitals-blood

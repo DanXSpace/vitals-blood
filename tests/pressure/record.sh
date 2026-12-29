@@ -3,7 +3,7 @@ set -euo pipefail
 dir=$(mktemp -d)
 trap 'rm -r "$dir"' EXIT
 mkdir -p "$dir/root"/{dev,proc}
-cc -Wall -O2 -static "$(dirname "$0")/guest.c" -o "$dir/root/init"
+"$(dirname "$0")/../guest/build.sh" "$dir/root"
 (cd "$dir/root" && find . | cpio -o -H newc --quiet >../ramdisk)
 truncate -s 16M "$dir/io"
 truncate -s 512M "$dir/swap"

@@ -1,55 +1,4 @@
 namespace vitals
-extern service Host {
-    fn start()->u64 = "vt_start"
-    fn finish() = "vt_finish"
-    fn begin()->u64 = "vt_begin"
-    fn height()->u64 = "vt_height"
-    fn present() = "vt_present"
-    fn icon(x:u64,y:u64,n:u64,c:u64,data:[u8]) = "vt_icon"
-    fn guard() = "vt_guard"
-    fn seen()->u64 = "vt_seen"
-    fn box(x:u64,y:u64,w:u64,h:u64,c:u64) = "vt_box"
-    fn text(x:u64,y:u64,size:u64,c:u64,data:[u8]) = "vt_text"
-    fn plot(x:u64,y:u64,w:u64,h:u64,c:u64,p:[u64],pos:u64) = "vt_plot"
-    fn event(ms:u64)->u64 = "vt_event"
-    fn typing(on:u64) = "vt_typing"
-    fn zoom(percent:u64) = "vt_zoom"
-    fn input(mut buf:[u8])->u64 = "vt_input"
-    fn launch(period:u64,minutes:u64)->u64 = "vt_launch"
-    fn visibility(shown:u64) = "vt_visibility"
-    fn stop() = "vt_stop"
-    fn acquire()->u64 = "vt_acquire"
-    fn recent(key:u64,seconds:u64)->u64 = "vt_recent"
-    fn epoch()->u64 = "vt_epoch"
-    fn sample_text(offset:u64,key:u64,mut buf:[u8])->u64 = "vt_sample_text"
-    fn sample(offset:u64,key:u64)->u64 = "vt_sample"
-    fn metric(key:u64,index:u64)->u64 = "metric_read"
-    fn info(key:u64,index:u64,mut buf:[u8])->u64 = "metric_text"
-    fn count()->u64 = "vt_count"
-    fn field(i:u64,key:u64,j:u64)->u64 = "vt_field"
-    fn string(i:u64,key:u64,j:u64,mut buf:[u8])->u64 = "vt_string"
-    fn action(i:u64,j:u64,op:u64)->u64 = "vt_action"
-}
-fn field(i:u64,k:u64)->u64 needs {Host} {Host.field(i,k,0)}
-fn metric(k:u64)->u64 needs {Host}{Host.metric(k,0)}
-fn decode(b:Vec<u8>,n:u64)->str {
-    try {std.text.from_utf8_slice(b[0..lo(n,b.len())])?}catch{_=>"?"}
-}
-fn sample_label(n:u64,key:u64)->str needs {Host} {
-    let b=Vec.filled<u8>(112,0)
-    let count=Host.sample_text(n,key,mut b)
-    decode(b,count)
-}
-fn info(k:u64,i:u64)->str needs {Host} {
-    let b=Vec.filled<u8>(1024,0)
-    let n=Host.info(k,i,mut b)
-    decode(b,n)
-}
-fn label(i:u64,k:u64,j:u64)->str needs {Host} {
-    let b=Vec.filled<u8>(512,0)
-    let n=Host.string(i,k,j,mut b)
-    decode(b,n)
-}
 fn pct(n:u64)->str {if n>100 {"—"}else{"$n%"}}
 fn hundredths(n:u64)->str {
     if n>10000 {return "—"}
@@ -69,7 +18,7 @@ fn usage(n:u64,partial:bool)->str {
     let mark=if partial{"≥"}else{""}
     "$mark${n/10}.${n%10}%"
 }
-fn process_usage(i:u64)->str needs {Host} {usage(field(i,0),field(i,15)==1)}
+fn process_usage(ctx:Live,i:u64)->str  {usage(field(ctx,i,0),field(ctx,i,15)==1)}
 fn clip(s:str,limit:u64)->str {
     if s.len()<=limit {return s.clone()}
     let end=s.floor_char_boundary(sub(limit,1))

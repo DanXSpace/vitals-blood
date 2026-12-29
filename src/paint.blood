@@ -1,0 +1,67 @@
+namespace vitals
+
+@derive(Eq)
+struct Paint {kind:u64,x:u64,y:u64,w:u64=0,h:u64,c:u64,label:str="",values:Vec<u64> = []}
+fn box(mut ops:Vec<Paint>,ctx:Live,x:u64,y:u64,w:u64,h:u64,c:u64){
+    ops.push(Paint{kind:0,x,y,w,h,c})
+}
+fn plot(mut ops:Vec<Paint>,ctx:Live,x:u64,y:u64,w:u64,h:u64,c:u64,data:Vec<u64>,next:u64){
+    ops.push(Paint{kind:2,x,y,w,h,c,values:data.clone()})
+}
+fn icon(mut ops:Vec<Paint>,ctx:Live,x:u64,y:u64,n:u64,c:u64,name:str){
+    ops.push(Paint{kind:3,x,y,w:n,h:n,c,label:name.clone()})
+}
+@derive(Copy) struct Bounds {x:u64,y:u64,right:u64,bottom:u64}
+fn bounds(p:Paint)->Bounds{
+    let top=if p.kind==1{sub(p.y,p.h+3)}else{p.y}
+    let width=if p.kind==1{(p.label.len()+1)*p.h*3/4+5}else{p.w}
+    Bounds{x:sub(p.x,4),y:sub(top,4),right:p.x+width+4,bottom:p.y+if p.kind==1{p.h/2+3}else{p.h+4}}
+}
+fn intersects(a:Bounds,b:Bounds)->bool{
+    a.x<b.right&&a.right>b.x&&a.y<b.bottom&&a.bottom>b.y
+}
+// Compare with the last contents of this particular compositor buffer.
+fn raster(ctx:Live,mut b:Buffer,move ops:Vec<Paint>,zoom:u64) needs {Desktop}{
+    let changes=Vec.new<Bounds>()
+    let full=b.prev.is_empty()||b.palette!=ctx.palette||b.zoom!=zoom
+    if !full{
+        // A group icon can insert one command. Match by position so
+        // following rows are compared with their own previous contents.
+        let i:u64=0;let j:u64=0
+        while i<b.prev.len()||j<ops.len(){
+            if i==b.prev.len(){changes.push(bounds(ops[j]));j+=1;continue}
+            if j==ops.len(){changes.push(bounds(b.prev[i]));i+=1;continue}
+            let old=b.prev[i];let fresh=ops[j]
+            if old.x==fresh.x&&old.y==fresh.y&&old.kind==fresh.kind{
+                if old!=fresh{
+                    let a=bounds(old);let z=bounds(fresh)
+                    changes.push(Bounds{x:lo(a.x,z.x),y:lo(a.y,z.y),right:hi(a.right,z.right),bottom:hi(a.bottom,z.bottom)})
+                }
+                i+=1;j+=1
+            }else if old.y<fresh.y||old.y==fresh.y&&old.x<fresh.x{
+                changes.push(bounds(old));i+=1
+            }else{changes.push(bounds(fresh));j+=1}
+        }
+        if changes.is_empty(){return}
+        for r in changes{Desktop.rect(ctx.cr,r.x.to_f64(),r.y.to_f64(),(r.right-r.x).to_f64(),(r.bottom-r.y).to_f64())}
+        Desktop.antialias(ctx.cr,1)
+        Desktop.clip(ctx.cr)
+        Desktop.antialias(ctx.cr,0)
+    }
+    ink(ctx,0,1.0);Desktop.paint(ctx.cr)
+    for op in ops{
+        if !full{
+            let rect=bounds(op)
+            let dirty=false
+            for change in changes{if intersects(rect,change){dirty=true;break}}
+            if !dirty{continue}
+        }
+        match op.kind{
+            0=>fill_box(ctx,op.x,op.y,op.w,op.h,op.c),
+            1=>paint_text(ctx,op.x,op.y,op.h,op.c,op.label),
+            2=>draw_plot(ctx,op.x,op.y,op.w,op.h,op.c,op.values,0),
+            _=>draw_icon(ctx,op.x,op.y,op.h,op.c,op.label)
+        }
+    }
+    b.prev=move ops;b.palette=ctx.palette.clone();b.zoom=zoom
+}
