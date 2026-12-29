@@ -1,0 +1,6 @@
+{"view":"processes","seconds":60.001300336,"cpu_pct":0.3678632092370992,"rss_kib":11004,"high_water_kib":11004,"write_bytes":0}
+{"view":"tree","seconds":60.000822341,"cpu_pct":0.3606726350684101,"rss_kib":11288,"high_water_kib":11288,"write_bytes":0}
+{"view":"inspector","seconds":60.000749145,"cpu_pct":0.27070666502425716,"rss_kib":11392,"high_water_kib":11392,"write_bytes":0}
+{"view":"threads","seconds":60.000721905,"cpu_pct":0.2638856233274849,"rss_kib":11416,"high_water_kib":11416,"write_bytes":0}
+{"view":"interface","seconds":60.000715211,"cpu_pct":0.30826303378145575,"rss_kib":11492,"high_water_kib":11492,"write_bytes":0}
+{"view":"drive","seconds":60.000869262,"cpu_pct":0.3173389008225399,"rss_kib":11528,"high_water_kib":11528,"write_bytes":0}

@@ -1,6 +1,42 @@
 # Blood performance measurements
 
-## CPU and memory at matched refresh intervals
+## Phase 1 monitoring features at 19fca74
+
+At matched activity intervals Vitals used **43.6% less CPU at one second** and **15.3% less at two seconds** in this run. With both defaults, Vitals used 19.9% less RSS and 0.028 percentage points more CPU. Its one-second CPU use was above the 0.30% stretch goal.
+
+| Application | Activity interval | CPU, one logical core | Ending RSS | Kernel high-water mark |
+|---|---:|---:|---:|---:|
+| Vitals (default) | 1 s | 0.328% | 9.78 MiB | 10.76 MiB |
+| btop | 1 s | 0.581% | 12.29 MiB | 12.29 MiB |
+| Vitals | 2 s | 0.253% | 9.66 MiB | 11.08 MiB |
+| btop (default) | 2 s | 0.299% | 12.20 MiB | 12.20 MiB |
+
+Run `build/tools btop 180` to repeat the [comparison](results/phase1/btop.jsonl). Four consecutive 1024 × 720 private Sway windows ran for three minutes each after a three-second warm-up. CPU includes all threads of each application. Foot 1.28.0 is measured separately and excluded from btop 1.4.8’s results. RSS includes shared pages. The desktop, 4K and validation runs overlapped parts of this comparison. Differences of a few hundredths of a percentage point can vary with host load.
+
+### Cost of the new views
+
+The [panel measurements](results/phase1/panels.jsonl) cover one minute per view in one 1024 × 720 private Sway session. Starting from Overview, press `2`, `V`, `Enter`, then `U`. Use `Esc` twice, then `3` and `N`, then `4` and `N`. Allow three seconds for each view to settle. The probe used the same per-thread CPU and RSS counters as the comparison. Each view was checked in a screenshot. The thread sample used PID 1 with one visible thread, and the selected Ethernet interface was idle.
+
+| View | CPU, one logical core | Ending RSS |
+|---|---:|---:|
+| Processes with sparklines | 0.368% | 10.75 MiB |
+| Expanded tree | 0.361% | 11.02 MiB |
+| Live inspector | 0.271% | 11.13 MiB |
+| Thread list | 0.264% | 11.15 MiB |
+| Individual network interface | 0.308% | 11.22 MiB |
+| Individual NVMe drive | 0.317% | 11.26 MiB |
+
+All six views recorded zero storage writes. Vitals keeps one minute of CPU and memory history for up to 128 recently displayed process or group identities. Individual devices use timestamped slots, with up to 32 disks and 32 interfaces tracked in addition to totals.
+
+### Validation
+
+- [Five one-minute desktop samples](results/phase1/idle.jsonl) averaged 0.397% CPU. The highest was 0.416%. [Native Hyprland](results/phase1/native.jsonl) used 0.344% visible and 0.030% hidden, with peak sampled RSS of 12,556 KiB.
+- The [16-minute 4K run](results/phase1/memory.jsonl) at 250 ms reached 11,044 KiB (10.79 MiB) at 15 minutes and stayed there through minute 16. It recorded no storage writes.
+- [Three cold starts](results/phase1/presentation.log) took 50.241–52.396 ms. Scrolling reached 300 FPS and [resizing](results/phase1/resize.log) reached 297 FPS.
+- [24 unit tests and integration checks](results/phase1/test.log), [scale and theme changes](results/phase1/smoke.log), [privacy tracing](results/phase1/privacy.log), [500 children and 100 window cycles](results/phase1/churn.jsonl) and [both Arch packages](results/phase1/package.log) passed. The [virtual machine](results/phase1/hardware.log) showed 5.0 W on its ACPI battery and resumed from sleep. The host restricted CPU energy reads, so CPU wattage was checked using fixture counters, including wraparound and hardware monitor fallback.
+- The 920,024-byte stripped executable has SHA-256 `d13e1e69399625e2dfea0429a85899435256bc9b35ec05b62f1554b02dbf308d`. The longer endurance test below covers an earlier build.
+
+## Previous build at f6c9a94
 
 At the same activity interval, Vitals used **40.9% less CPU at one second** and **16.5% less at two seconds** in this run. With both defaults, Vitals refreshed twice as often and used 0.020 percentage points more of one core. Its ending RSS was 24.9% lower. The previous build measured 0.386% CPU at one second.
 
@@ -15,7 +51,7 @@ Run `build/tools btop 180` to repeat the [four-window comparison](results/cpu/bt
 
 Vitals keeps its one-second default. To match btop's two-second default, set `refresh_interval_ms = 2000` in [the configuration file](../README.md#optional-settings) and restart. The process scan still runs every two seconds. The [sampler](../src/sampler.blood) fetches per-core clocks and auxiliary temperatures without limits on demand for CPU details, Sensors and pause. Overview keeps collecting CPU and GPU temperatures and checking for thermal limits. The [process collector](../src/processes.blood) sizes its maps from the last scan.
 
-### Checks on this binary
+### Checks on that binary
 
 - [Five one-minute desktop samples](results/cpu/idle.jsonl) averaged 0.405% CPU, with a maximum of 0.458% and a peak of 11,388 KiB RSS. [Native Hyprland](results/cpu/native.jsonl) measured 0.336% visible and 0.036% hidden, with peak sampled RSS of 11,856 KiB.
 - [Scrolling](results/cpu/presentation.log) reached 300 FPS and [resizing](results/cpu/resize.log) reached 296 FPS. Three cold starts took 49.979–51.142 ms.

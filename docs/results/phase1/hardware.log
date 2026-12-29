@@ -1,0 +1,14 @@
+ACPI [Battery 62%  Discharging  5.0 W]
+Mapped RSS 9348 KiB
+Guest returned from sleep
+Mapped RSS 9612 KiB
+0 5 ms 1075 raw 0 ready 0 io
+1 5 ms 1075 raw 1075 ready 1005 io
+2 5 ms 1075 raw 1075 ready 1005 io
+3 4 ms 1075 raw 1075 ready 1005 io
+4 5 ms 1075 raw 1075 ready 1005 io
+5 5 ms 1075 raw 1075 ready 1005 io
+6 4 ms 1075 raw 1075 ready 1005 io
+7 5 ms 1075 raw 1075 ready 1005 io
+GUEST PASS
+[   32.662601][    T1] reboot: Power down
