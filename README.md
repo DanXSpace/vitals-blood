@@ -48,15 +48,16 @@ Press `Enter` to follow a selection through ranking changes. The inspector updat
 
 Press `3` for Network or `4` for Storage. Use `N` and `B` or click Next and Prev to cycle between totals and individual devices. Network and Storage remember separate selections. Hover or use the arrow keys to inspect both directions at the same time. Each graph has its own scale and peak. Press `9` for the storage capacity graph.
 
-The graphs keep up to one reading per second for the configured history window. Up to 32 interfaces and 32 physical disks have individual histories. Totals include all eligible devices. Device replacement starts a new history.
+Activity history follows the selected refresh interval. Individual device histories keep up to one reading per second. Up to 32 interfaces and 32 physical disks have individual histories. Totals include all eligible devices. Device replacement starts a new history.
 
 ## Keyboard reference
 
 | Keys | Action |
 | --- | --- |
+| `,` | Open Settings |
 | `1` · `2` · `3` · `4` · `5` | Overview, Processes, Network, Storage, Sensors |
 | `6` · `7` · `8` · `9` | CPU, memory, GPU, storage details |
-| `0` · `[` · `]` | Show 60 seconds, 5 minutes or 15 minutes |
+| `0` · `[` · `]` | Show 60 seconds, up to 5 minutes or the configured longer range |
 | `I` · `D` | Inspect or dismiss the leading Overview warning |
 | `W` · `G` | Choose a workspace or toggle process grouping |
 | `V` · `H` · `L` | Toggle the process tree, fold or expand a branch |
@@ -66,7 +67,7 @@ The graphs keep up to one reading per second for the configured history window. 
 | `L` · `H` · `E` | Expand, collapse, or open members from group inspection |
 | `?` · `Q` | Show help or quit outside text entry |
 
-Search combines terms separated by spaces, such as `firefox user:alex mem:>1GiB state:sleeping`. Names ignore ASCII case. Numeric limits accept whole percentages or KiB, MiB and GiB. Press `Esc` to clear the query.
+Search combines terms separated by spaces, such as `firefox user:alex mem:>1GiB state:sleeping`. Names ignore ASCII case. Use `pid:42` or `ppid:1` for an exact match, `threads:>4` for thread count, `kernel:yes` or `kernel:no` for kernel tasks, and `io:>1MiB` for disk I/O per second. Numeric limits accept whole percentages or KiB, MiB and GiB. Press `Esc` to clear the query. Use individual processes for PID and parent searches. Kernel tasks must be enabled in Settings to appear in searches.
 
 For an individual process, `P` suspends or resumes, `T` requests termination and `X` requests a force kill. Confirm separately with `Y` or cancel with `Esc`. **Force killing can lose unsaved work.** Vitals never signals an entire group or escalates automatically.
 
@@ -82,9 +83,20 @@ CPU details (`6`) show power from readable Linux package energy counters or a su
 
 Activity defaults to one second. Processes and sensors refresh every two seconds, battery every five and mounts every thirty. Desktop events can prompt earlier scans. Hidden views slow to fifteen seconds. Without Hyprland, core metrics work and desktop attribution is unavailable.
 
-## Optional settings
+## Customise Vitals
 
-Create `$XDG_CONFIG_HOME/vitals-blood/config.toml` or `~/.config/vitals-blood/config.toml`. Restart to apply. Use the flat subset below, one value per line. Invalid values fall back individually. Font size accepts 11–26, refresh 250–10000 ms and history 1–15 minutes. Small tiles cap scaling to keep actions visible.
+Press `,` or click **Settings**. Use `Tab` or `1`–`4` to change sections, up and down to select a row, and left and right to change it. Changes apply immediately. **Done** or `Esc` keeps them for this session. Press `S` to save defaults for future launches. Searches and process history stay in memory.
+
+- **General** adjusts refresh in 250 ms steps, history length, font size, temperature units, animations, grouping, sorting and kernel task visibility. Sort by CPU, memory, disk I/O, name, PID, threads, runtime or user. Changing the refresh rate preserves existing samples. Reducing history discards older samples.
+- **Panels** lets you toggle a resource with `Enter` and move it with the arrows. Keep at least one visible. Network shows receive speed and opens the Network tab. You can also hide insights, the wide Overview workspace sidebar and process sparklines.
+- **Colours** lets you cycle swatches or press `Enter`, type six RGB hex digits and press `Enter` again. Use `Backspace` outside the editor to restore the theme colour. Temperature display supports Celsius, Fahrenheit and Kelvin. Alert thresholds keep their original units.
+- **Presets** offers four layout slots. Select a slot with the arrow keys and press `W` to store the current panel arrangement. Repeat `W` to confirm replacing a saved layout. Press `Enter` to load it, then `S` if you want it as your default. Presets leave timing, colours and process preferences alone.
+
+### Configuration files
+
+The app only writes preferences on explicit save. Layout files are named `layout-1.toml` through `layout-4.toml` beside the main config. Saving uses a temporary file and an atomic rename. If the destination is a symlink, edit its target by hand.
+
+Create `$XDG_CONFIG_HOME/vitals-blood/config.toml` or `~/.config/vitals-blood/config.toml`. Restart after editing by hand. Use the flat subset below, one value per line. Invalid values fall back individually. Font size accepts 11–26, refresh 250–10000 ms and history 1–15 minutes. Small tiles cap scaling to keep actions visible.
 
 ```toml
 theme = "omarchy"
@@ -96,6 +108,18 @@ resources = ["cpu", "memory", "gpu", "storage"]
 show_insights = true
 group_by_application = true
 sort_by = "cpu"
+reverse_sort = false
+show_kernel = true
+show_workspaces = true
+show_sparklines = true
+temperature_unit = "celsius"
+graph_cpu = "auto"
+graph_memory = "auto"
+graph_gpu = "auto"
+graph_storage = "auto"
+graph_write = "auto"
+graph_network = "auto"
+graph_upload = "auto"
 ```
 
 For lower CPU usage, set `refresh_interval_ms = 2000` to match btop’s default refresh interval. Activity graphs then get one point every two seconds. Process scans keep their usual two-second cadence.

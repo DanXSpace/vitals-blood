@@ -11,6 +11,31 @@ fn simulate(dir:str,events:str,w:u64,h:u64,options:Vec<str>)->Vec<str> needs {st
 
 fn workflows(dir:str) needs {std.sys.Fs,std.sys.Process,std.sys.Stdio} fails {std.sys.IoError}{
     let frames=Vec.new<str>()
+    let settings="$dir/vitals-blood"
+    frames=simulate(dir,"44,131,129,129,129,131,50,131,51,13,102,102,51,51,57,57,13,27",1040,720,[])
+    assert frames[2].contains("1250 ms")&&frames[6].contains("Fahrenheit")
+    assert frames[8].contains("Memory · CPU · GPU · Storage")
+    assert frames[17].contains("#ff3399")
+    assert !std.sys.Fs.exists("$settings/config.toml")?
+    frames=simulate(dir,"44,50,131,52,119,119,119,50,130,52,13,49,131,115,27",360,360,[])
+    assert frames[5].contains("Layout 1 saved")&&frames[6].contains("again to overwrite")
+    assert frames[7].contains("Layout 1 saved")&&frames[11].contains("Layout loaded")
+    assert frames[14].contains("Settings saved")
+    let saved=read("$settings/config.toml")
+    assert saved.contains("refresh_interval_ms = 1250")
+    assert saved.contains("resources = [\"memory\", \"cpu\"")
+    frames=simulate(dir,"44,52,13",1040,720,[])
+    assert frames[1].contains("1250 ms")&&frames[3].contains("Layout loaded")
+    let _=run(".",["rm","$settings/layout-1.toml","$settings/config.toml"])
+    let _=run(".",["ln","-s","../guest.csv","$settings/config.toml"])
+    frames=simulate(dir,"44,115",1040,720,[])
+    assert frames[2].contains("Could not save")
+    let _=run(".",["rm","$settings/config.toml"])
+    for width in [360u64,750,1040]{
+        frames=simulate(dir,"50,115,115,115,115,115,115,115",width,720,[])
+        assert frames[8].contains("alex")&&frames[8].contains("User")
+    }
+    std.sys.Stdio.eprintln("PASS settings, explicit persistence, preset overwrite, restart and symlink protection")
     frames=simulate(dir,"50,118,104,108,106,104,108,13",1040,720,["TREE=1"])
     assert frames[2].contains("Child")&&!frames[3].contains("Child")&&frames[4].contains("Child")
     assert !frames[6].contains("Child")&&frames[7].contains("Child")

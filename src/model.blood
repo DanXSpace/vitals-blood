@@ -1,10 +1,11 @@
 namespace vitals
-@derive(Copy,Eq) enum Mode { Browse, Search, Inspect, Confirm, Help }
+@derive(Copy,Eq) enum Mode { Browse, Search, Inspect, Confirm, Help, Settings }
 @derive(Copy,Eq) struct Identity { pid:u64=0, start:u64=0, grouped:u64=0 }
 struct Row { branch:bool=false, folded:bool=false, index:u64, weight:u64, name:str, identity:Identity, depth:u64=0 }
 struct Space { id:u64, kb:u64=0, cpu:u64=std.u64.MAX, partial_cpu:bool=false, shared:u64=0, rss:bool=false, incomplete:bool=false }
 @derive(Copy) struct Hit {x:u64,y:u64,w:u64,h:u64,event:u64}
 struct App {
+    settings:Settings=Settings{},
     thread_view:bool=false,thread_scroll:u64=0,thread_lines:Vec<ThreadRow> = [],thread_ready:bool=false,
     net_key:str="net",disk_key:str="disk",
     traces:Vec<TaskTrace> = [],watch:Watch=Watch{},
@@ -23,6 +24,7 @@ struct App {
 fn create(move cfg:Config)->App {
     let s=App{config:move cfg,rows:[],spaces:[],alerts:[],hits:[]}
     for i in 0..5 {s.alerts.push(Alert{})}
+    s.reverse=s.config.reverse
     if s.config.invalid {s.message="Invalid setting ${s.config.issue} · using default"}
     s
 }
@@ -44,7 +46,15 @@ fn match_filter(ctx:Live,i:u64,name:str,terms:Vec<str>)->bool  {
         if p.len()==1 {if !lower(name).contains(term){return false};continue}
         if p.len()!=2{return false}
         let v=p[1].clone()
-        if p[0]=="workspace" {if !window_in(ctx,i,number(v)){return false}}
+        if p[0]=="pid"||p[0]=="ppid"{if field(ctx,i,if p[0]=="pid"{3}else{9})!=number(v){return false}}
+        else if p[0]=="kernel"{if ctx.tasks[i].kernel!=(v=="yes"){return false}}
+        else if p[0]=="threads"||p[0]=="io"{
+            let n=if p[0]=="threads"{ctx.tasks[i].threads}else{field(ctx,i,2)}
+            let limit=filter_limit(p[0],v)
+            if n==std.u64.MAX||limit==std.u64.MAX{return false}
+            if v.starts_with(">"){if n<=limit{return false}}else if n>=limit{return false}
+        }
+        else if p[0]=="workspace" {if !window_in(ctx,i,number(v)){return false}}
         else if p[0]=="user" {if lower(label(ctx,i,1,0))!=v{return false}}
         else if p[0]=="state" {if process_state(field(ctx,i,13))!=v{return false}}
         else {
@@ -57,13 +67,21 @@ fn match_filter(ctx:Live,i:u64,name:str,terms:Vec<str>)->bool  {
     }
     true
 }
+fn filter_limit(key:str,v:str)->u64{
+    if v.len()<2||!(v.starts_with(">")||v.starts_with("<")){return std.u64.MAX}
+    let value=v[1..v.len()]
+    if key=="threads"{number(value)}else{quantity(value,true)}
+}
 fn valid_filter(terms:Vec<str>)->bool {
     for term in terms{
         let p=term.split(":")
         if p.len()==1 {continue}
         if p.len()!=2||p[1].is_empty(){return false}
         let v=p[1].clone()
-        if p[0]=="workspace" {if number(v)==std.u64.MAX||number(v)==0{return false}}
+        if p[0]=="pid"||p[0]=="ppid"{if number(v)>4194304{return false}}
+        else if p[0]=="kernel"{if v!="yes"&&v!="no"{return false}}
+        else if p[0]=="threads"||p[0]=="io"{if filter_limit(p[0],v)==std.u64.MAX{return false}}
+        else if p[0]=="workspace" {if number(v)==std.u64.MAX||number(v)==0{return false}}
         else if p[0]=="user" {continue}
         else if p[0]=="state" {
             let known=false
@@ -103,7 +121,7 @@ fn window_in_exclusively(ctx:Live,i:u64,id:u64)->bool {
     true
 }
 fn row(ctx:Live,i:u64,sort:u64,move name:str)->Row {
-    let n=field(ctx,i,sort)
+    let n=match sort{4=>field(ctx,i,3),5=>ctx.tasks[i].threads,6=>sub(ctx.scanned/10,field(ctx,i,7)),_=>field(ctx,i,sort)}
     Row{index:i,name:move name,identity:identity(ctx,i),weight:if n==std.u64.MAX{0}else{n+1}}
 }
 // The row index belongs to the pinned process snapshot until the next rebuild.
@@ -120,6 +138,7 @@ fn rebuild(ctx:Live,mut s:App)  {
     for i in 0..ctx.tasks.len(){
         let group=field(ctx,i,11)==1
         if group {add_space(ctx,mut s.spaces,i)}
+        if !s.config.kernel&&ctx.tasks[i].kernel{continue}
         if s.invalid||!window_in(ctx,i,s.workspace){continue}
         if s.config.grouped&&!s.tree {if !group && field(ctx,i,10)!=0{continue}}else if group{continue}
         let name=if need_names{label(ctx,i,0,0)}else{""}
@@ -127,9 +146,10 @@ fn rebuild(ctx:Live,mut s:App)  {
         rows.push(row(ctx,i,sort,move name))
     }
     let ascending=s.reverse
+
     rows.sort_by(|a:Row,b:Row| -> std.Ordering {
-        let equal=if sort==3 {a.name==b.name}else{a.weight==b.weight}
-        let before=if sort==3 {a.name<b.name}else{a.weight>b.weight}
+        let equal=if sort==7{ctx.tasks[a.index].user==ctx.tasks[b.index].user}else if sort==3 {a.name==b.name}else{a.weight==b.weight}
+        let before=if sort==7{ctx.tasks[a.index].user<ctx.tasks[b.index].user}else if sort==3 {a.name<b.name}else{a.weight>b.weight}
         if equal {if a.index<b.index{.Less}else if a.index>b.index{.Greater}else{.Equal}}
         else if before!=ascending{.Less}else{.Greater}
     })

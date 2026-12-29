@@ -6,7 +6,7 @@ fn box(mut ops:Vec<Paint>,ctx:Live,x:u64,y:u64,w:u64,h:u64,c:u64){
     ops.push(Paint{kind:0,x,y,w,h,c})
 }
 fn plot(mut ops:Vec<Paint>,ctx:Live,x:u64,y:u64,w:u64,h:u64,c:u64,data:Vec<u64>,next:u64){
-    ops.push(Paint{kind:2,x,y,w,h,c,values:data.clone()})
+    ops.push(Paint{kind:2,x,y,w,h,c:if c>=2&&c<=6{18+c}else{c},values:data.clone()})
 }
 fn icon(mut ops:Vec<Paint>,ctx:Live,x:u64,y:u64,n:u64,c:u64,name:str){
     ops.push(Paint{kind:3,x,y,w:n,h:n,c,label:name.clone()})

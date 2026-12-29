@@ -110,6 +110,8 @@ fn handle(ctx:Live,mut s:App,event:u64)->bool needs {Desktop,Kernel,std.sys.Fs,s
     if e==113{return false}
     if !s.ready{return true}
     s.message=""
+    if s.mode==.Settings{settings_event(ctx,mut s,e);return true}
+    if e==44&&s.mode==.Browse{open_settings(mut s);return true}
     if s.mode==.Inspect||s.mode==.Confirm{inspection_event(ctx,mut s,e);return true}
     let down=e==106||e==129||e==135||e==133
     let up=e==107||e==128||e==134||e==132
@@ -133,8 +135,8 @@ fn handle(ctx:Live,mut s:App,event:u64)->bool needs {Desktop,Kernel,std.sys.Fs,s
         return true
     }
     if e>=220&&e<=222{
-        let seconds:u64=if e==220{60}else if e==221{300}else{900}
-        if seconds<=s.config.minutes*60{s.range=seconds;s.cursor=0}
+        let seconds=range_seconds(s.config.minutes,e-220)
+        if seconds!=0{s.range=seconds;s.cursor=0}
         return true
     }
     if e==32{s.paused=!s.paused;s.cursor=0;return true}
@@ -182,8 +184,8 @@ fn handle(ctx:Live,mut s:App,event:u64)->bool needs {Desktop,Kernel,std.sys.Fs,s
     }
     if e==103 {s.tree=false;s.config.grouped=!s.config.grouped;s.expanded=Identity{};reset_list(ctx,mut s);return true}
     if e==114{e=300+s.config.sort}
-    if e==115||e>=300&&e<304{
-        let key=if e==115{(s.config.sort+1)%4}else{e-300}
+    if e==115||e>=300&&e<308{
+        let key=if e==115{(s.config.sort+1)%8}else{e-300}
         s.reverse=key==s.config.sort && !s.reverse
         s.config.sort=key;rebuild(ctx,mut s);return true
     }
@@ -237,6 +239,7 @@ fn draw(mut ops:Vec<Paint>,ctx:Live,mut s:App) needs {Desktop,Kernel,std.sys.Fs,
     s.rendered=true
 
     if s.mode==.Inspect||s.mode==.Confirm{inspect(mut ops,ctx,mut s)}
+    else if s.mode==.Settings{settings_panel(mut ops,ctx,mut s)}
     else if s.mode==.Help{help(mut ops,ctx,mut s)}
     else{
         let y=header(mut ops,ctx,mut s)
@@ -249,13 +252,14 @@ fn draw(mut ops:Vec<Paint>,ctx:Live,mut s:App) needs {Desktop,Kernel,std.sys.Fs,
     box(mut ops,ctx,0,y,w,35,0)
     box(mut ops,ctx,14,y,w-28,1,8)
     if !s.message.is_empty(){text(mut ops,ctx,14,y+23,12,5,clip(s.message,(w-26)/8))}
-    else if s.mode==.Search{text(mut ops,ctx,14,y+23,12,11,clip("Enter apply · Esc clear · cpu:>10 mem:>1GiB user:alex workspace:3 state:sleeping",(w-25)/8))}
+    else if s.mode==.Settings{text(mut ops,ctx,14,y+23,12,11,if w>=530{"Tab  Section    S  Save defaults    Esc  Done"}else{"Tab  Section   Esc  Done"})}
+    else if s.mode==.Search{text(mut ops,ctx,14,y+23,12,11,clip("Enter apply · Esc clear · pid:42 threads:>4 cpu:>10 mem:>1GiB io:>1MiB user:alex",(w-25)/8))}
     else if s.mode==.Inspect||s.mode==.Confirm{
         let hint=if s.mode==.Confirm{"Esc  Cancel"}else if s.watch.exited{"Esc  Back"}else if s.paused{"Esc  Back · Space  Resume"}else{"Esc  Back · Space  Pause"}
         text(mut ops,ctx,14,y+23,12,11,hint)
     }
     else{
-        let cpu=temp(metric(ctx,6))
+        let cpu=temperature(metric(ctx,6),s.config.unit)
         let rx=rate(metric(ctx,4))
         let tx=rate(metric(ctx,5))
         let line=if w>620 {"↓ $rx   ↑ $tx   $cpu     CPU / core · P PSS · * summed RSS"}else{"↓ $rx   ↑ $tx   $cpu"}

@@ -1,0 +1,247 @@
+namespace vitals
+
+struct Settings {
+    tab:u64=0,row:u64=0,first:u64=0,confirm:bool=false,
+    editing:bool=false,hex:str="",presets:Vec<str> = []
+}
+fn open_settings(mut s:App) needs {std.sys.Fs,std.sys.Env}{
+    s.mode=.Settings
+    s.settings=Settings{}
+    let root=settings_root()
+    for i in 0..4{
+        let data=if root.is_empty(){""}else{file("$root/${preset_file(i)}")}
+        s.settings.presets.push(move data)
+    }
+}
+fn setting_count(tab:u64)->u64{match tab{0=>9,1=>8,2=>7,_=>4}}
+fn step_choice(n:u64,count:u64,up:bool)->u64{if up{(n+1)%count}else{(n+count-1)%count}}
+fn option(flag:bool)->str{if flag{"On"}else{"Off"}}
+fn setting_label(tab:u64,i:u64)->str{
+    if tab==0{
+        let labels:Vec<str>=["Refresh","History","Font size","Temperature","Animations","Group apps","Sort by","Reverse sort","Kernel tasks"]
+        return labels[i].clone()
+    }
+    if tab==1&&i>=5{return if i==5{"Insights"}else if i==6{"Workspaces"}else{"Sparklines"}}
+    if tab==2&&i>=3{return match i{3=>"Disk read",4=>"Download",5=>"Disk write",_=>"Upload"}}
+    if tab==3{return "Layout ${i+1}"}
+    title(i)
+}
+fn setting_value(s:App,i:u64)->str{
+    let c=s.config
+    let tab=s.settings.tab
+    if tab==0{
+        return match i{
+            0=>"${c.period} ms",1=>"${c.minutes} min",2=>"${c.font} px",
+            3=>if c.unit==0{"Celsius"}else if c.unit==1{"Fahrenheit"}else{"Kelvin"},
+            4=>option(c.motion),5=>option(c.grouped),6=>sort_title(c.sort),
+            7=>option(s.reverse),_=>option(c.kernel)
+        }
+    }
+    if tab==1{
+        if i==5{return option(c.insights)}
+        if i==6{return option(c.workspace_panel)}
+        if i==7{return option(c.sparks)}
+        for j in 0..c.order.len(){if c.order[j]==i{return "Slot ${j+1}"}}
+        return "Hidden"
+    }
+    if tab==2{
+        if s.settings.editing&&s.settings.row==i{return "#${s.settings.hex}_"}
+        if c.colours[i]==std.u64.MAX{return "Theme"}
+        return "#${rgb_hex(c.colours[i])}"
+    }
+    let data=s.settings.presets[i]
+    if data.is_empty(){return "Empty"}
+    let p=parse_config(data)
+    if p.invalid{return "Invalid"}
+    panel_summary(p)
+}
+fn cycle_colour(value:u64,up:bool)->u64{
+    let choices:Vec<u64> = [std.u64.MAX,0x75baff,0x48d7c1,0xa5db6c,0xf4ca64,0xff9658,0xfa738e,0xe68deb,0xb29aff]
+    for i in 0..choices.len(){if value==choices[i]{return choices[step_choice(i,choices.len(),up)]}}
+    choices[0]
+}
+fn change_setting(mut s:App,i:u64,up:bool,toggle:bool){
+    if s.settings.tab==0{
+        if i==0{
+            let n=s.config.period
+            s.config.period=if up{lo(10000,n+250)}else{hi(250,sub(n,250))}
+        }else if i==1{s.config.minutes=step_choice(s.config.minutes-1,15,up)+1}
+        else if i==2{s.config.font=step_choice(s.config.font-11,16,up)+11}
+        else if i==3{s.config.unit=step_choice(s.config.unit,3,up)}
+        else if i==4{s.config.motion=!s.config.motion;s.transition=0}
+        else if i==5{s.config.grouped=!s.config.grouped;s.tree=false;s.expanded=Identity{}}
+        else if i==6{s.config.sort=step_choice(s.config.sort,8,up)}
+        else if i==7{s.reverse=!s.reverse}
+        else{s.config.kernel=!s.config.kernel}
+        if i==1{
+            let short=range_seconds(s.config.minutes,1)
+            let long=range_seconds(s.config.minutes,2)
+            if s.range!=60&&s.range!=short&&s.range!=long{s.range=hi(60,hi(short,long));s.cursor=0}
+            if s.back_range!=60&&s.back_range!=short&&s.back_range!=long{s.back_range=60;s.back_cursor=0}
+        }
+    }else if s.settings.tab==1{
+        if i==5{s.config.insights=!s.config.insights;return}
+        if i==6{s.config.workspace_panel=!s.config.workspace_panel;return}
+        if i==7{s.config.sparks=!s.config.sparks;return}
+        let n=s.config.order.len()
+        if !s.config.order.contains(i){s.config.order.push(i);return}
+        if toggle{
+            if n==1{s.message="Keep at least one panel";return}
+            let order=Vec.new<u64>()
+            for k in s.config.order{if k!=i{order.push(k)}}
+            s.config.order=move order
+        }else{
+            for j in 0..n{
+                if s.config.order[j]!=i{continue}
+                let to=step_choice(j,n,up)
+                let other=s.config.order[to]
+                s.config.order[to]=i;s.config.order[j]=other;break
+            }
+        }
+    }else if s.settings.tab==2{
+        if toggle{s.settings.editing=true;s.settings.hex=""}
+        else{s.config.colours[i]=cycle_colour(s.config.colours[i],up)}
+    }else{
+        s.message=if load_layout(mut s.config,s.settings.presets[i]){"Layout loaded"}else{"No valid layout here"}
+    }
+}
+fn settings_event(ctx:Live,mut s:App,key:u64) needs {Kernel,std.sys.Fs,std.sys.Env}{
+    let e=key
+    let tab=s.settings.tab
+    if s.settings.editing{
+        if e==27{s.settings.editing=false}
+        else if e==8&&!s.settings.hex.is_empty(){s.settings.hex=s.settings.hex[0..s.settings.hex.len()-1].clone()}
+        else if e==13{
+            let value=rgb_value(s.settings.hex)
+            if value==std.u64.MAX{s.message="Enter six hex digits";return}
+            s.config.colours[s.settings.row]=value
+            s.settings.editing=false
+        }else if (e>=48&&e<=57||e>=97&&e<=102)&&s.settings.hex.len()<6{
+            let keys="0123456789abcdef"
+            let digit=if e>=97{e-87}else{e-48}
+            s.settings.hex.push(keys[digit..digit+1])
+        }
+        return
+    }
+    if e==27||e==44{
+        s.mode=.Browse;s.settings=Settings{}
+        rebuild(ctx,mut s)
+        return
+    }
+    if e!=119{s.settings.confirm=false}
+    if e==115{
+        s.config.reverse=s.reverse
+        s.message=if save_file(settings_root(),"config.toml",serialize(s.config,false)){"Settings saved"}else{"Could not save config.toml"}
+        return
+    }
+    if e==9||e>=49&&e<=52{
+        s.settings.tab=if e==9{(tab+1)%4}else{e-49}
+        s.settings.first=0;s.settings.row=0
+        return
+    }
+    let count=setting_count(tab)
+    if e==106||e==129||e==135||e==107||e==128||e==134{
+        s.settings.row=step_choice(s.settings.row,count,e==106||e==129||e==135)
+        return
+    }
+    if e>=6000&&e<6030{
+        let i=e%10
+        if i>=count{return}
+        s.settings.row=i
+        e=if e<6010{13}else if e<6020{130}else{131}
+    }
+    let i=s.settings.row
+    if e==119&&tab==3{
+        if !s.settings.presets[i].is_empty()&&!s.settings.confirm{
+            s.settings.confirm=true;s.message="Press W again to overwrite";return
+        }
+        s.settings.confirm=false
+        let body=serialize(s.config,true)
+        if save_file(settings_root(),preset_file(i),body){
+            s.settings.presets[i]=move body;s.message="Layout ${i+1} saved"
+        }else{s.message="Could not save layout"}
+        return
+    }
+    if e==8&&tab==2{s.config.colours[i]=std.u64.MAX;return}
+    let up=e==131||e==108||e==61||e==43
+    let toggle=e==13||e==32
+    if toggle||up||e==130||e==104||e==45{
+        if tab==3&&!toggle{return}
+        change_setting(mut s,i,up||toggle,toggle)
+        if tab==0&&i>=5{rebuild(ctx,mut s)}
+    }
+}
+
+fn settings_panel(mut ops:Vec<Paint>,ctx:Live,mut s:App) needs {Desktop}{
+    let w=lo(s.w-28,760)
+    let x=(s.w-w)/2
+    let right=x+w
+    let tab=s.settings.tab
+    let compact=w<470
+    let top=lo(50,sub(s.h,580)/3)
+    text(mut ops,ctx,x,top+31,20,1,"Settings")
+    if w>=530{text(mut ops,ctx,x+140,top+30,12,11,"Changes apply immediately")}
+    if s.settings.editing{
+        button(mut ops,ctx,mut s,right-142,top+30,4,"Apply",13)
+        button(mut ops,ctx,mut s,right-67,top+30,7,"Cancel",27)
+    }else{
+        button(mut ops,ctx,mut s,right-145,top+30,4,"S Save",115)
+        button(mut ops,ctx,mut s,right-67,top+30,7,"Done",27)
+    }
+    let tabs:Vec<str>=["General","Panels","Colours","Presets"]
+    let step=w/4
+    for j in 0..4{
+        let left=x+step*j
+        text(mut ops,ctx,left,top+73,13,if j==tab{7}else{11},if compact{tabs[j].clone()}else{"${j+1}  ${tabs[j]}"})
+        box(mut ops,ctx,left,top+84,step-5,if tab==j{2}else{1},if tab==j{7}else{8})
+        tap(mut s,left,top+50,step-2,36,49+j)
+    }
+    let count=setting_count(tab)
+    let height=lo(44,hi(31,sub(s.h,top+186)/count))
+    let visible=hi(1,sub(s.h,top+183)/height)
+    if s.settings.row<s.settings.first{s.settings.first=s.settings.row}
+    if s.settings.row>=s.settings.first+visible{s.settings.first=s.settings.row+1-visible}
+    s.settings.first=lo(s.settings.first,sub(count,visible))
+    let shown=lo(visible,count)
+    for j in 0..shown{
+        let i=j+s.settings.first
+        let y=top+99+j*height
+        let base=y+height/2+5
+        let selected=s.settings.row==i
+        if selected{
+            box(mut ops,ctx,x,y,w,height-2,18)
+            box(mut ops,ctx,x,y,3,height-2,7)
+        }
+        let color:u64=if selected{7}else{1}
+        let label=setting_label(tab,i)
+        let value=setting_value(s,i)
+        tap(mut s,x,y,w,height-2,6000+i)
+        text(mut ops,ctx,x+11,base,13,color,label)
+        if tab==3{
+            text(mut ops,ctx,x+104,base,12,if value=="Empty"{11}else{1},clip(value,sub(w,162)/8))
+            button(mut ops,ctx,mut s,right-48,base,7,"Load",6000+i)
+        }else{
+            let column=right-if compact{118}else{167}
+            if tab==2{box(mut ops,ctx,x+if compact{98}else{152},base-12,if compact{16}else{65},13,20+i)}
+            let toggle=tab==0&&(i==4||i==5||i>=7)||tab==1&&i>=5
+            if !toggle{
+                button(mut ops,ctx,mut s,column-24,base,7,"<",6010+i)
+                button(mut ops,ctx,mut s,right-18,base,7,">",6020+i)
+            }
+            text(mut ops,ctx,column,base,13,if value=="On"{4}else if value=="Off"||value=="Hidden"{11}else{1},value)
+        }
+    }
+    let y=top+99+shown*height+22
+    if visible<count{text(mut ops,ctx,right-46,y,12,11,"${s.settings.row+1}/$count")}
+    let hint=match tab{
+        0=>"↑ ↓ Select   ← → Change",
+        1=>"Enter Toggle   ← → Move",
+        2=>if s.settings.editing{"RRGGBB   Enter Apply"}else{"← → Cycle   Enter Hex   ⌫ Auto"},
+        _=>"Enter Load"
+    }
+    text(mut ops,ctx,x,y,12,11,hint)
+    if tab==3{button(mut ops,ctx,mut s,right-143,y,7,if s.settings.confirm{"W  Overwrite"}else{"W  Store layout"},119)}
+    if tab==1||tab==3{
+        text(mut ops,ctx,x,y+26,12,1,clip(panel_summary(s.config),w/8))
+    }
+}

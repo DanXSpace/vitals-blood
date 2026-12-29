@@ -25,3 +25,24 @@ fn clip(s:str,limit:u64)->str {
     "${s[0..end]}…"
 }
 fn temp(n:u64)->str {if n>500 {"—"}else{"$n°C"}}
+fn temperature(c:u64,unit:u64)->str{
+    if c>500{return "—"}
+    if unit==1{"${(c*9+2)/5+32}°F"}else if unit==2{"${c+273} K"}else{temp(c)}
+}
+// Sensor and alert strings end in a reading or a reading and its limit.
+// Preserve the source units in the sample used by the alert evaluator.
+fn temperature_line(line:str,unit:u64)->str{
+    if unit==0||!line.ends_with(" C"){return line.clone()}
+    let separator=if line.contains(" C / "){" / "}else{" ≥ "}
+    let parts=line.split(separator)
+    let out=Vec.new<str>()
+    for item in parts{
+        if !item.ends_with(" C"){return line.clone()}
+        let words=item.split(" ")
+        let n=words[words.len()-2].clone()
+        let c=number(n)
+        if c>500{return line.clone()}
+        out.push("${item[0..item.len()-n.len()-2]}${temperature(c,unit)}")
+    }
+    std.text.join(out,separator)
+}

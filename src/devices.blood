@@ -72,8 +72,8 @@ fn device_panel(mut ops:Vec<Paint>,ctx:Live,mut s:App,y:u64)->u64 needs {Desktop
     for j in 0..2{
         let label=if d.network{if j==0{"RX"}else{"TX"}}else if j==0{"Read"}else{"Write"}
         let v=if j==0{value.a}else{value.b}
-        let color:u64=if j==0{6}else{3}
-        text(mut ops,ctx,15,top,13,color,"$label   ${rate(v)}")
+        let color:u64=if j==1{if d.network{26}else{25}}else if d.network{6}else{5}
+        text(mut ops,ctx,15,top,13,if j==1{3}else{color},"$label   ${rate(v)}")
         if h>=24{
             let peak=trend_plot(mut ops,ctx,d.trend,at,step,s.range,j==1,15,top+9,span,h,color)
             if w>=410{text(mut ops,ctx,w-185,top,12,11,"Peak  ${rate(peak)}")}

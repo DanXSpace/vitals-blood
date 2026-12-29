@@ -3,6 +3,11 @@ namespace vitals
 @repr(C) struct Timespec {sec:u64=0,ns:u64=0}
 @repr(C) struct PollFd {fd:i32,events:i16=1,revents:i16=0}
 shareable extern service Kernel {
+    fn temp_file(@ptr mut path:[u8])->i32="mkstemp"
+    fn replace_file(@ptr source:[u8],@ptr dest:[u8])->i32="rename"
+    fn delete_file(@ptr path:[u8])->i32="unlink"
+    fn metadata(@ptr path:[u8],@ptr mut buf:[u64])->i32="lstat"
+    fn write_file(fd:i32,@ptr data:[u8],length:u64)->i64="write"
     fn clock(id:i32,mut t:Timespec)->i32 = "clock_gettime"
     fn event(value:u32,flags:i32)->i32 = "eventfd"
     fn wait_two(mut pair:PollPair,count:u64,timeout:i32)->i32="poll"
@@ -49,8 +54,9 @@ fn series(v:Vec<u64>)->Series{
     Series{cpu:v[0],memory:v[1],gpu:v[2],storage:v[3],download:v[4],upload:v[5],
         cpu_stall:v[8],memory_stall:v[9],io_stall:v[10],thermal:v[21],free_disk:v[26],available:v[27]}
 }
-struct Point {at:u64,values:Series,mount:str,alarm:str,sensor:str}
+struct Point {period:u64=0,at:u64,values:Series,mount:str,alarm:str,sensor:str}
 struct Delivery {
+    period:u64=0,
     target:ThreadTarget=ThreadTarget{},thread_lines:Vec<ThreadRow> = [],thread_ready:bool=false,
     frames:Vec<FlowFrame> = [],frame_head:u64=0,
     capture:bool=false,frozen:Metrics=Metrics{},details:bool=false,extra:Metrics=Metrics{},
@@ -78,7 +84,7 @@ fn append_point(mut ctx:Live,move point:Point){
 }
 fn acquire(mut ctx:Live,lock:std.sync.Mutex<Delivery>)->u64{
     let pending=lock.with {mut d =>
-        let result=Delivery{visible:d.visible,quit:d.quit,details:d.details}
+        let result=Delivery{period:d.period,visible:d.visible,quit:d.quit,details:d.details}
         std.mem.replace(mut d,move result)
     }
     let update:u64=0
@@ -139,10 +145,14 @@ fn recent(ctx:Live,k:u64,seconds:u64)->u64{
     }
     if l>0 && (l==ctx.count || sample(ctx,l-1,99)-t<t-sample(ctx,l,99)){l-=1}
     let stamp=sample(ctx,l,99)
-    if hi(t,stamp)-lo(t,stamp)>ctx.period/2+80{return std.u64.MAX}
+    if l>=ctx.count{return std.u64.MAX}
+    let cadence=ctx.history[back(ctx,l)].period
+    let interval=if cadence==0{ctx.period}else{cadence}
+    if hi(t,stamp)-lo(t,stamp)>interval/2+80{return std.u64.MAX}
     sample(ctx,l,k)
 }
-fn worker(socket:str,lock:std.sync.Mutex<Delivery>,period:u64,control:i32,ready:i32) needs {Kernel,std.sys.Fs,Ipc}{
+fn worker(socket:str,lock:std.sync.Mutex<Delivery>,initial:u64,control:i32,ready:i32) needs {Kernel,std.sys.Fs,Ipc}{
+    let period=initial
     let due:u64=0
     let scan:u64=0
     let last:u64=0
@@ -158,13 +168,17 @@ fn worker(socket:str,lock:std.sync.Mutex<Delivery>,period:u64,control:i32,ready:
     let handles=Handles{}
     defer clear_handles(mut handles)
     loop{
-        let (quit,active,details,capture,target)=lock.with {mut d=>
+        let (quit,active,details,capture,target,interval)=lock.with {mut d=>
             let requested=d.capture
             d.capture=false
-            (d.quit,d.visible,d.details,requested,d.target)
+            (d.quit,d.visible,d.details,requested,d.target,d.period)
         }
         if quit{break}
         let stamp=now(7)
+        if interval!=0&&period!=interval{
+            period=interval
+            if active&&last>0{due=last+period}
+        }
         if visible!=active{
             visible=active
             due=if active{0}else{stamp+15000}
@@ -219,7 +233,7 @@ fn worker(socket:str,lock:std.sync.Mutex<Delivery>,period:u64,control:i32,ready:
             }
             lock.with {mut d=>
                 if measure{
-                    let point=Point{at:stamp,values:series(data.values),mount:data.mount.clone(),alarm:data.alarm.clone(),sensor:data.sensor.clone()}
+                    let point=Point{period,at:stamp,values:series(data.values),mount:data.mount.clone(),alarm:data.alarm.clone(),sensor:data.sensor.clone()}
                     if d.points.len()<3602{d.points.push(move point)}
                     else{d.points[d.next]=move point;d.next=(d.next+1)%3602}
                     queue_flows(mut d,stamp,std.mem.replace(mut data.flows,[]))
@@ -237,5 +251,28 @@ fn worker(socket:str,lock:std.sync.Mutex<Delivery>,period:u64,control:i32,ready:
             if pair.display.revents!=0{drain(control)}
             if pair.ready.revents!=0&&read_events(mut stream){changed=true}
         }
+    }
+}
+
+// Retain all unexpired samples across a cadence change, even when older
+// observations are denser than the new interval.
+fn retime(mut ctx:Live,period:u64,span:u64){
+    let keep=Vec.new<Point>()
+    let newest=sample(ctx,0,99)
+    for j in 0..ctx.count{
+        let p=ctx.history[back(ctx,ctx.count-1-j)]
+        if sub(newest,p.at)<=span{keep.push(p.clone())}
+    }
+    ctx.history.clear();ctx.count=0;ctx.head=0
+    ctx.period=period;ctx.capacity=lo(3602,span/(period-10)+2+keep.len())
+    for p in move keep{append_point(mut ctx,move p)}
+    if ctx.span!=span{
+        for device in mut ctx.devices{
+            let old=std.mem.replace(mut device.trend,Trend{})
+            for d in old.slots{
+                if d.at!=0&&sub(newest,d.at)<=span{record_pair(mut device.trend,d,span/1000)}
+            }
+        }
+        ctx.span=span
     }
 }

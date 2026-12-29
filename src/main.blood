@@ -1,10 +1,8 @@
 namespace vitals
 
 fn preferences() -> Config needs {std.sys.Env,std.sys.Fs} {
-    let home=try {std.os.env("HOME")?}catch{_=>""}
-    let base=try {std.os.env("XDG_CONFIG_HOME")?}catch{_=>""}
-    let root=if base.is_empty() {"$home/.config"}else{base.clone()}
-    let data=try {std.sys.Fs.read_text("$root/vitals-blood/config.toml")?}catch{_=>""}
+    let root=settings_root()
+    let data=if root.is_empty(){""}else{file("$root/config.toml")}
     parse_config(data)
 }
 
@@ -21,6 +19,7 @@ fn session(move config:Config,face:u64,window:u64,mut screen:Screen,lock:std.syn
     let font_stamp=modified(font_config)
     let colour_stamp=modified(colours_file)
     let app=create(move config)
+    graph_palette(mut ctx.palette,app.config.colours)
     let dirty=true
     let first=true
     let theme=now(1)+500
@@ -43,7 +42,7 @@ fn session(move config:Config,face:u64,window:u64,mut screen:Screen,lock:std.syn
                 if changed{app.thread_ready=true;dirty=true}
             }
         }
-        if !app.hidden&&!app.paused&&(app.mode==.Browse||app.mode==.Search){
+        if !app.hidden&&!app.paused&&(app.mode==.Browse||app.mode==.Search||app.mode==.Settings){
             let update=acquire(mut ctx,lock)
             if update>0{
                 if update==2||!app.ready{rebuild(ctx,mut app)}
@@ -56,6 +55,7 @@ fn session(move config:Config,face:u64,window:u64,mut screen:Screen,lock:std.syn
             let colours=modified(colours_file)
             if colour_stamp!=colours{
                 ctx.palette=palette()
+                graph_palette(mut ctx.palette,app.config.colours)
                 colour_stamp=colours
                 dirty=true
             }
@@ -90,10 +90,19 @@ fn session(move config:Config,face:u64,window:u64,mut screen:Screen,lock:std.syn
             dirty=true
         }
         if e>=20000000000&&app.graph.w==0{continue}
+        let editing=app.mode==.Settings
         let watched=thread_request(app)
         let prior=needs_details(app)
         let paused=app.paused
         if !handle(ctx,mut app,e){break}
+        if editing{
+            graph_palette(mut ctx.palette,app.config.colours)
+            if ctx.period!=app.config.period||ctx.span!=app.config.minutes*60000{
+                retime(mut ctx,app.config.period,app.config.minutes*60000)
+                lock.with {mut d=>d.period=ctx.period}
+                wake(control)
+            }
+        }
         let target=thread_request(app)
         if watched!=target{
             lock.with {mut d=>d.target=target;d.thread_ready=false;d.thread_lines.clear()}

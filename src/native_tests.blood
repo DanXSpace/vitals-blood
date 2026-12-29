@@ -276,3 +276,74 @@ test "device identity prevents history crossing hotplug or a renamed interface"{
     assert pair_at(ctx.devices[0].trend,2000,1,1000).a==std.u64.MAX
     assert pair_at(ctx.devices[0].trend,2000,0,1000).b==88
 }
+
+test "settings round trip including RGB, order, visibility, sorting and preserved comments"{
+    let c=parse_config("resources = [\"network\", \"cpu\"]\ngraph_cpu = \"#03Aa9C\" # comment\nshow_workspaces=false\nshow_sparklines=false\nshow_kernel=false\nreverse_sort=true\nsort_by=\"threads\"\ntemperature_unit=\"fahrenheit\"")
+    assert !c.invalid&&c.colours[0]==0x03aa9c&&c.unit==1&&c.sort==5
+    assert c.order==[4u64,0]&&!c.workspace_panel&&!c.sparks&&!c.kernel&&c.reverse
+    let data=serialize(c,false)
+    assert serialize(parse_config(data),false)==data
+    let updated=merge_settings("# notes\ntheme = \"omarchy\"\nfont_size=18 # keep me\nother = 44\n",data)
+    assert updated.contains("# notes")&&updated.contains("# keep me")&&updated.contains("other = 44")
+    assert updated.contains("font_size = 14")&&updated.contains("theme = \"omarchy\"")
+    assert serialize(parse_config(updated),false)==data
+    let bad=parse_config("graph_cpu=\"1234xz\"\nresources=[\"cpu\",\"cpu\"]\nfont_size=18")
+    assert bad.invalid&&bad.colours[0]==std.u64.MAX&&bad.order.len()==4&&bad.font==18
+}
+test "presets keep non-layout options, individual tiles and at least one visible panel"{
+    let s=create(parse_config("resources=[\"cpu\"]\nrefresh_interval_ms=250"))
+    s.settings.tab=1
+    change_setting(mut s,0,true,true)
+    assert s.config.order==[0u64]
+    change_setting(mut s,4,true,true)
+    change_setting(mut s,4,false,false)
+    assert s.config.order==[4u64,0]
+    let layout=serialize(s.config,true)
+    assert !layout.contains("refresh_interval_ms")
+    let c=parse_config("refresh_interval_ms=750\nshow_kernel=false")
+    assert load_layout(mut c,layout)
+    assert c.order==s.config.order&&c.period==750&&!c.kernel
+    assert !load_layout(mut c,"resources=[\"missing\"]")
+    assert c.order==s.config.order
+}
+test "unit conversions preserve labels, alert thresholds and unavailable values"{
+    assert temperature_line("CPU Package   40 C",1)=="CPU Package   104°F"
+    assert temperature_line("Core 1 100 C ≥ 90 C",1)=="Core 1 212°F ≥ 194°F"
+    assert temperature_line("edge 0 C",2)=="edge 273 K"
+    assert temperature(std.u64.MAX,1)=="—"
+    assert temperature_line("Core clock 400 MHz",1)=="Core clock 400 MHz"
+}
+test "retiming retains mixed history through wraps, trims to shorter spans and updates the worker"{
+    let ctx=Live{}
+    for i in 1..=1000{append_point(mut ctx,test_point(i*1000))}
+    retime(mut ctx,250,900000)
+    assert ctx.count==901&&sample(ctx,900,99)==100000
+    for i in 1..=40{append_point(mut ctx,test_point(1000000+i*250))}
+    retime(mut ctx,2000,60000)
+    assert sample(ctx,0,99)==1010000&&sample(ctx,ctx.count-1,99)==950000
+    assert ctx.count==91
+    let lock=std.sync.Mutex.new(Delivery{period:2000})
+    assert acquire(mut ctx,lock)==0
+    let pending=std.sync.Mutex.into_inner(move lock)
+    assert pending.period==2000
+}
+test "extended filters and sort order use raw process fields"{
+    let a=fake_task(21,2,11)
+    a.user="zoe";a.threads=12;a.io=1200
+    let b=fake_task(32,1,45)
+    b.user="amy";b.kernel=true
+    let ctx=Live{tasks:[a.clone(),b.clone()],scanned:2000}
+    let s=create(parse_config("group_by_application=false"))
+    for key in [4u64,5,6,7]{
+        s.config.sort=key
+        rebuild(ctx,mut s)
+        assert s.rows[0].identity.pid==if key==4||key==7{32u64}else{21u64}
+    }
+    s.query="pid:21 ppid:2 threads:>4 io:>1mib kernel:no"
+    rebuild(ctx,mut s)
+    assert !s.invalid&&s.rows.len()==1&&s.rows[0].identity.pid==21
+    s.query="";s.config.kernel=false
+    rebuild(ctx,mut s)
+    assert s.rows.len()==1&&s.rows[0].identity.pid==21
+    for query in ["threads:>","io:>2","kernel:maybe","pid:five"]{assert !valid_filter(query.split(" "))}
+}

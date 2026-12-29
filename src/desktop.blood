@@ -64,7 +64,7 @@ extern service Desktop {
     fn antialias(cr:u64,mode:i32)="cairo_set_antialias"
 }
 fn ink(ctx:Live,c:u64,opacity:f64) needs {Desktop}{
-    let rgb=ctx.palette[c%10]
+    let rgb=if c>=20&&c<27&&ctx.palette.len()>=17{ctx.palette[c-10]}else{ctx.palette[c%10]}
     let alpha=if c==18{0.09}else if c==8{0.25}else if c==11{0.86}else{1.0}
     Desktop.ink(ctx.cr,(rgb/65536).to_f64()/255.0,(rgb/256%256).to_f64()/255.0,(rgb%256).to_f64()/255.0,opacity*alpha)
 }
@@ -257,4 +257,10 @@ fn monospace()->u64 needs {Desktop}{
     let face=Desktop.face(pattern)
     if Desktop.face_status(face)!=0{Desktop.free_face(face);return 0}
     face
+}
+fn graph_palette(mut colours:Vec<u64>,overrides:Vec<u64>){
+    for i in 0..overrides.len(){
+        let rgb=if overrides[i]==std.u64.MAX{colours[if i>=5{3}else{i+2}]}else{overrides[i]}
+        if colours.len()<=10+i{colours.push(rgb)}else{colours[i+10]=rgb}
+    }
 }

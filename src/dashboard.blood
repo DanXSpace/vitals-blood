@@ -23,21 +23,22 @@ fn chart(mut ops:Vec<Paint>,ctx:Live,x:u64,y:u64,w:u64,h:u64,k:u64,range:u64) ne
         if sample!=std.u64.MAX{peak=hi(peak,sample)}
         data.push(sample)
     }
-    if k>3 {for v in mut data {if v!=std.u64.MAX{v=v*100/peak}}}
+    if k>3 {for v in mut data {if v!=std.u64.MAX{v=scaled(v,peak,100)}}}
     plot(mut ops,ctx,x,y,w,h,if k==4{6}else{k+2},data,0)
 }
 fn header(mut ops:Vec<Paint>,ctx:Live,mut s:App)->u64 needs {Desktop}{
     let w=s.w
-    text(mut ops,ctx,14,30,21,7,"Vitals")
+    if w<510{button(mut ops,ctx,mut s,14,29,7,"Settings",44)}else{text(mut ops,ctx,14,30,21,7,"Vitals")}
     if w>=640 {
         let uptime=metric(ctx,7)
         if uptime!=std.u64.MAX{text(mut ops,ctx,115,29,12,11,"UP  ${uptime/3600}h ${uptime%3600/60}m")}
-        text(mut ops,ctx,246,29,12,4,clip(info(ctx,22,0),(w-525)/8))
+        text(mut ops,ctx,246,29,12,4,clip(info(ctx,22,0),(w-614)/8))
     }
+    if w>=510{button(mut ops,ctx,mut s,w-355,29,7,"Settings",44)}
     if w>=320 {
         for j in 0..3 {
-            let t:u64=if j==0 {60}else if j==1 {300}else{900}
-            if t<=s.config.minutes*60{
+            let t=range_seconds(s.config.minutes,j)
+            if t!=0{
                 let label=if j==0{"60s"}else{"${t/60}m"}
                 let key=if j==0{"0"}else if j==1{"["}else{"]"}
                 button(mut ops,ctx,mut s,if w<380{90+j*40}else{w-260+j*46},29,if s.range==t{7}else{11},if w>=820{"$key $label"}else{label.clone()},220+j)
@@ -47,22 +48,25 @@ fn header(mut ops:Vec<Paint>,ctx:Live,mut s:App)->u64 needs {Desktop}{
     button(mut ops,ctx,mut s,w-104,29,if s.paused{5}else{4},if s.paused{"Resume"}else{"Pause"},32)
     button(mut ops,ctx,mut s,w-28,29,7,"?",63)
     let compact=s.h<540 || (s.w<610 && s.h<640)
-    let across:u64=if w<375 && s.h>=600{1}else if w<610{2}else{4}
+    let count=s.config.order.len()
+    let columns=if w<375&&s.h>=600{1u64}else if w<610{2u64}else if w<800&&count==5{3u64}else{5u64}
+    let across=lo(count,columns)
     let dx=(w-20)/across
     let dy:u64=if compact{34}else if across==1{48}else{96}
-    for j in 0..4 {
+    for j in 0..count {
         let k=s.config.order[j]
         let x=14+j%across*dx
         let y=49+j/across*dy
         let c=k+2
-        tap(mut s,x,y,dx-8,dy-2,200+k)
-        box(mut ops,ctx,x,y,dx-8,1,c)
-        text(mut ops,ctx,x,y+22,13,c,if dx>=180{"${k+6} ${title(k)}"}else{title(k)})
-        text(mut ops,ctx,x+dx-60,y+22,16,1,pct(metric(ctx,k)))
+        tap(mut s,x,y,dx-8,dy-2,if k==4{51}else{200+k})
+        box(mut ops,ctx,x,y,dx-8,1,20+k)
+        text(mut ops,ctx,x,y+22,13,c,if k==4{if dx>=210{"3 Network"}else{"RX"}}else if dx>=180{"${k+6} ${title(k)}"}else{title(k)})
+        if k==4{text(mut ops,ctx,x+dx-99,y+22,13,1,clip(rate(metric(ctx,k)),11))}
+        else{text(mut ops,ctx,x+dx-60,y+22,16,1,pct(metric(ctx,k)))}
         if dy==48{chart(mut ops,ctx,x,y+25,dx-9,18,k,s.range)}
         if dy>60 {chart(mut ops,ctx,x,y+30,dx-9,52,k,s.range)}
     }
-    let y=49+dy*(4/across)+15
+    let y=49+dy*((count+across-1)/across)+15
     let tabs:Vec<str>=if w<460{["Main","Apps","Net","Disk","Temp"]}else{["Overview","Processes","Network","Storage","Sensors"]}
     let tw=lo((w-18)/5,130)
     let active=if s.page==6{0}else{s.page}
@@ -84,7 +88,7 @@ fn insight(mut ops:Vec<Paint>,ctx:Live,mut s:App,y:u64)->u64 needs {Desktop}{
         1=>if s.w<400{"RAM ${hundredths(a.evidence)} stalls · ${hundredths(a.supporting)} available"}else{"Memory stalls ${hundredths(a.evidence)} ≥1% · ${hundredths(a.supporting)} available"},
         2=>"I/O stalls ${hundredths(a.evidence)} ≥5%",
         3=>"${a.detail} ${pct(a.evidence)} free <${if a.level==2{5u64}else{10u64}}%",
-        _=>a.detail.clone()
+        _=>temperature_line(a.detail,s.config.unit)
     }
     let c:u64=if a.level==2{9}else{5}
     let prefix=if a.level==2{"Critical"}else{"Warning"}
@@ -101,7 +105,7 @@ fn ws_label(ctx:Live,i:u64)->str needs {Desktop}{
     if window_in_exclusively(ctx,i,id){"$id"}else{"Shared"}
 }
 fn rows(mut ops:Vec<Paint>,ctx:Live,mut s:App,y:u64) needs {Desktop} {
-    let wide=s.w>=930&&s.page==0
+    let wide=s.w>=930&&s.page==0&&s.config.workspace_panel
     let end=if wide{s.w-290}else{s.w-14}
     let workspace=if s.workspace==0{"All"}else{"WS ${s.workspace}"}
     let sort=s.config.sort
@@ -110,7 +114,7 @@ fn rows(mut ops:Vec<Paint>,ctx:Live,mut s:App,y:u64) needs {Desktop} {
     if end>452&&!s.tree{button(mut ops,ctx,mut s,354,y,11,"V Tree",118)}
     button(mut ops,ctx,mut s,74,y,7,workspace,119)
     button(mut ops,ctx,mut s,148,y,11,"/ Find",47)
-    if end>360 {button(mut ops,ctx,mut s,230,y,11,"Sort ${if sort==3{"Name"}else if sort==2{"I/O"}else{title(sort)}}",115)}
+    if end>360 {button(mut ops,ctx,mut s,230,y,11,"Sort ${sort_title(sort)}",115)}
     if end>575 {text(mut ops,ctx,end-140,y,12,11,"${s.rows.len()} entries")}
     let start=y+30
     if s.mode==.Search||!s.query.is_empty(){
@@ -118,17 +122,23 @@ fn rows(mut ops:Vec<Paint>,ctx:Live,mut s:App,y:u64) needs {Desktop} {
         start+=25
     }
     if s.invalid {text(mut ops,ctx,14,start,13,9,"Check filter units or syntax");return}
-    let show_ws=end>386
+    let extended=sort>=4
+    let show_ws=end>if extended{500}else{386}
     let show_io=end>596
-    let sparks=s.page==1&&end>=680
+    let sparks=s.config.sparks&&s.page==1&&end>=if extended{740}else{680}
     let extra:u64=if sparks{78}else{0}
     let mem_x=end-extra-if show_io{272}else if show_ws{170}else{88}
     let cpu_x=sub(mem_x,84+extra)
-    let pid_column=s.tree&&cpu_x>=290
-    let name_end=if pid_column{cpu_x-92}else{cpu_x}
-    if pid_column{text(mut ops,ctx,name_end,start,13,11,"PID")}
+    // On narrow tiles reserve the CPU column for the active sort key.
+    let separate=if extended{cpu_x>=225}else{s.tree&&cpu_x>=290}
+    let compact_sort=(extended&&!separate)||(sort==2&&!show_io)
+    let name_end=if separate{cpu_x-92}else{cpu_x}
+    if separate||compact_sort{
+        let key=if extended||compact_sort{sort}else{4u64}
+        button(mut ops,ctx,mut s,name_end,start,11,sort_title(key),300+key)
+    }
     button(mut ops,ctx,mut s,14,start,11,if s.config.grouped&&!s.tree{"Application"}else{"Process"},303)
-    button(mut ops,ctx,mut s,cpu_x,start,11,"CPU",300)
+    if !compact_sort{button(mut ops,ctx,mut s,cpu_x,start,11,"CPU",300)}
     button(mut ops,ctx,mut s,mem_x,start,11,"Memory",301)
     if show_io {button(mut ops,ctx,mut s,end-170,start,11,"Disk/s",302)}
     if show_ws {text(mut ops,ctx,end-60,start,12,11,"WS")}
@@ -155,8 +165,17 @@ fn rows(mut ops:Vec<Paint>,ctx:Live,mut s:App,y:u64) needs {Desktop} {
         if grouped {icon(mut ops,ctx,34,sub(yy,13),16,7,label(ctx,i,4,0))}
         ensure_name(ctx,mut s.rows[k])
         text(mut ops,ctx,left,yy,14,1,clip(s.rows[k].name,sub(name_end,left+6)/9))
-        if pid_column{text(mut ops,ctx,name_end,yy,13,11,"${s.rows[k].identity.pid}")}
-        text(mut ops,ctx,cpu_x,yy,13,2,process_usage(ctx,i))
+        if separate||compact_sort{
+            let value=match sort{
+                2=>size(field(ctx,i,2)),
+                5=>"${ctx.tasks[i].threads}",
+                6=>"${sub(ctx.scanned/10,ctx.tasks[i].start)/100}s",
+                7=>clip(ctx.tasks[i].user,10),
+                _=>"${s.rows[k].identity.pid}"
+            }
+            text(mut ops,ctx,name_end,yy,13,11,value)
+        }
+        if !compact_sort{text(mut ops,ctx,cpu_x,yy,13,2,process_usage(ctx,i))}
         if sparks{
             let slot=track(mut s,s.rows[k].identity,observe_task(ctx.tasks[i],ctx.scanned))
             let _=trend_plot(mut ops,ctx,s.traces[slot].trend,ctx.scanned,2000,60,false,cpu_x+76,yy-15,68,18,2)

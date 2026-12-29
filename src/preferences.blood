@@ -1,0 +1,103 @@
+namespace vitals
+
+fn units()->Vec<str>{["celsius","fahrenheit","kelvin"]}
+fn serialize(c:Config,layout:bool)->str{
+    let order=Vec.new<str>()
+    let keys=resources()
+    for k in c.order{order.push("\"${keys[k]}\"")}
+    let list=std.text.join(order,", ")
+    let lines:Vec<str> = [
+        "resources = [$list]","show_workspaces = ${c.workspace_panel}",
+        "show_insights = ${c.insights}","show_sparklines = ${c.sparks}"
+    ]
+    if !layout{
+        let sort=sort_names()[c.sort].clone()
+        let unit=units()[c.unit].clone()
+        lines.push("font_size = ${c.font}")
+        lines.push("refresh_interval_ms = ${c.period}")
+        lines.push("history_minutes = ${c.minutes}")
+        lines.push("animations = ${c.motion}")
+        lines.push("group_by_application = ${c.grouped}")
+        lines.push("show_kernel = ${c.kernel}")
+        lines.push("sort_by = \"$sort\"")
+        lines.push("reverse_sort = ${c.reverse}")
+        lines.push("temperature_unit = \"$unit\"")
+        let graphs=graph_keys()
+        for i in 0..graphs.len(){
+            lines.push("graph_${graphs[i]} = \"${rgb_hex(c.colours[i])}\"")
+        }
+    }
+    let text=std.text.join(lines,"\n")
+    "$text\n"
+}
+// Keep unrelated lines and comments when updating the flat config.
+fn merge_settings(old:str,body:str)->str{
+    let updates=body.lines()
+    let used=Vec.filled<bool>(updates.len(),false)
+    let out=Vec.new<str>()
+    for line in old.lines(){
+        let parts=line.split("=")
+        let known=false
+        if parts.len()>=2{
+            for i in 0..updates.len(){
+                if parts[0].trim()!=updates[i].split("=")[0].trim(){continue}
+                known=true
+                if !used[i]{
+                    let comment=""
+                    let quoted=false
+                    for j in 0..line.len(){
+                        if line.byte(j)==34{quoted=!quoted}
+                        if !quoted&&line.byte(j)==35{comment=" ${line[j..line.len()]}";break}
+                    }
+                    out.push("${updates[i]}$comment");used[i]=true
+                }
+                break
+            }
+        }
+        if !known{out.push(line.clone())}
+    }
+    for i in 0..updates.len(){if !used[i]{out.push(updates[i].clone())}}
+    let text=std.text.join(out,"\n")
+    "$text\n"
+}
+fn save_file(root:str,name:str,body:str) -> bool needs {Kernel,std.sys.Fs}{
+    if root.is_empty()||!root.starts_with("/"){return false}
+    let _=try {std.sys.Fs.make_dir_all(root)?}catch{_=>{return false}}
+    let path="$root/$name"
+    let stat=Vec.filled<u64>(20,0)
+    let content=body.clone()
+    if Kernel.metadata(terminated(path),mut stat)==0{
+        // Refuse symlinks, directories and non-regular files.
+        if (stat[3]&61440)!=32768{return false}
+        let old=try {std.sys.Fs.read_text(path)?}catch{_=>{return false}}
+        if name=="config.toml"{content=merge_settings(old,body)}
+    }
+    let tmp=terminated("$root/.settings-XXXXXX")
+    let fd=Kernel.temp_file(mut tmp)
+    if fd<0{return false}
+    let bytes=std.bytes.of_str(content)
+    let count=Kernel.write_file(fd,bytes,bytes.len())
+    let closed=Kernel.close(fd)
+    if closed==0&&count==bytes.len().to_i64()&&Kernel.replace_file(tmp,terminated(path))==0{return true}
+    let _=Kernel.delete_file(tmp)
+    false
+}
+fn preset_file(i:u64)->str{"layout-${i+1}.toml"}
+fn panel_summary(c:Config)->str{
+    let names=Vec.new<str>()
+    for k in c.order{names.push(title(k))}
+    std.text.join(names," · ")
+}
+fn load_layout(mut c:Config,text:str)->bool{
+    let layout=parse_config(text)
+    if layout.invalid||!text.contains("resources"){return false}
+    c.order=move layout.order;c.workspace_panel=layout.workspace_panel
+    c.insights=layout.insights;c.sparks=layout.sparks
+    true
+}
+fn settings_root()->str needs {std.sys.Env}{
+    let home=try {std.os.env("HOME")?}catch{_=>""}
+    let base=try {std.os.env("XDG_CONFIG_HOME")?}catch{_=>""}
+    let root=if base.is_empty() {"$home/.config"}else{base.clone()}
+    if root.is_empty(){""}else{"$root/vitals-blood"}
+}
