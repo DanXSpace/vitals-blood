@@ -5,6 +5,8 @@ struct Row { branch:bool=false, folded:bool=false, index:u64, weight:u64, name:s
 struct Space { id:u64, kb:u64=0, cpu:u64=std.u64.MAX, partial_cpu:bool=false, shared:u64=0, rss:bool=false, incomplete:bool=false }
 @derive(Copy) struct Hit {x:u64,y:u64,w:u64,h:u64,event:u64}
 struct App {
+    reference:Identity=Identity{},reference_uid:u64=0,
+    analysis_tab:u64=0,analysis_sort:u64=0,analysis_metric:u64=0,analysis_scroll:u64=0,return_cursor:u64=0,return_page:u64=0,
     settings:Settings=Settings{},
     thread_view:bool=false,thread_scroll:u64=0,thread_lines:Vec<ThreadRow> = [],thread_ready:bool=false,
     gpu_key:str="",net_key:str="net",disk_key:str="disk",
@@ -195,7 +197,8 @@ fn evaluate(ctx:Live,mut s:App,n:u64) {
         }
         let hold:u64=if k==0{60000}else if k==4{2000}else{10000}
         let available=if k==1{sample(ctx,n,27)}else{0u64}
-        let rank=severity(k,level,psi,available)
+        if s.config.hold>0{hold=s.config.hold*1000}
+        let rank=rank_alert(s.config,k,level,psi,available)
         let detail=""
         if k>=3 && rank>0 {
             detail=sample_label(ctx,n,if k==3{20}else{21})

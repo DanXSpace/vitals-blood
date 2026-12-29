@@ -12,6 +12,22 @@ fn simulate(dir:str,events:str,w:u64,h:u64,options:Vec<str>)->Vec<str> needs {st
 fn workflows(dir:str) needs {std.sys.Fs,std.sys.Process,std.sys.Stdio} fails {std.sys.IoError}{
     let frames=Vec.new<str>()
     let settings="$dir/vitals-blood"
+    for width in [360u64,1040]{
+        frames=simulate(dir,"54,130,97,115,50,13,115,13,51,52,27,99,32,99",width,480,["ANALYSIS=1"])
+        assert frames[3].contains("Top contributors")&&frames[3].contains("Browser")&&frames[3].contains("-1s")
+        assert frames[4].contains("S Memory")&&frames[5].contains("Sort by CPU")
+        assert frames[6].contains("◆ Browser")&&frames[7].contains("◆ Browser")&&frames[7].contains("Sort by Memory")
+        assert !frames[8].contains("◆ Browser")&&frames[9].contains("Rising RSS")
+        assert frames[10].contains("CPU time")&&frames[10].contains("Browser")
+        assert frames[11].contains("Detail 0")&&frames[11].contains("-1s")
+        assert frames[12].contains("C Expand")&&frames[13].contains("Resume")&&frames[14].contains("Detail 0")
+    }
+    frames=simulate(dir,"44,53,13,129,130,115,27",360,400,[])
+    assert frames[2].contains("Notifications")&&frames[3].contains("On")&&frames[5].contains("89%")
+    let prefs=read("$settings/config.toml")
+    assert prefs.contains("desktop_notifications = true")&&prefs.contains("cpu_limit = 89")
+    let _=run(".",["rm","$settings/config.toml"])
+    std.sys.Stdio.eprintln("PASS attribution, pinned comparison, growth, login, compact mode and alert preferences")
     frames=simulate(dir,"44,131,129,129,129,131,50,131,51,13,102,102,51,51,57,57,13,27",1040,720,[])
     assert frames[2].contains("1250 ms")&&frames[6].contains("Fahrenheit")
     assert frames[8].contains("Memory · CPU · GPU · Storage")

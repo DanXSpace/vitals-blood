@@ -52,6 +52,8 @@ fn fixture() needs {Desktop,Kernel,Ipc,std.sys.Fs,std.sys.Env,std.sys.Stdio} fai
         input:std.os.env("VITALS_TEST_QUERY") ?? "browser cpu:>10 mem:>1GiB workspace:3"}
     let s=create(preferences())
     s.ready=true
+    let records=Map.new<u64,Growth>()
+    if enabled("ANALYSIS"){ctx.login=Login{start:100,uid:1000}}
     let keys=env("EVENTS").split(",")
     let trace=file("guest.csv").lines()
     for j in 0..6{ctx.data.pages[j].push("Detail $j")}
@@ -70,6 +72,12 @@ fn fixture() needs {Desktop,Kernel,Ipc,std.sys.Fs,std.sys.Env,std.sys.Stdio} fai
         if !s.paused&&(s.mode==.Browse||s.mode==.Search){
             ctx.tasks=fixture_tasks(t)
             ctx.scanned=sample(ctx,0,99)
+            if enabled("ANALYSIS"){
+                for p in mut ctx.tasks{p.uid=1000;p.rss=10000+t*1024}
+                let f=profile(mut records,mut ctx.tasks,ctx.scanned)
+                keep_interval(mut ctx.leaders,move f,60000)
+                startups(mut ctx.login,ctx.tasks,ctx.scanned)
+            }
             let flows:Vec<Flow> = [
                 Flow{network:true,key:"net:1:lan",label:"lan0",a:2048,b:1024},
                 Flow{network:true,key:"net",label:"All interfaces",a:4096,b:2048},

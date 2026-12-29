@@ -47,6 +47,7 @@ fn rgb_hex(rgb:u64)->str{
     out
 }
 struct Config {
+    compact:bool=false,growth_mib:u64=16,notify:bool=false,cpu_limit:u64=90,memory_stall:u64=1,io_stall:u64=5,disk_limit:u64=10,hold:u64=0
     unit:u64=0,workspace_panel:bool=true,sparks:bool=true,kernel:bool=true,reverse:bool=false
     colours:Vec<u64> = Vec.filled<u64>(7,std.u64.MAX)
     font:u64=14,period:u64=1000,minutes:u64=15,sort:u64=0
@@ -67,6 +68,14 @@ fn parse_config(data:str)->Config {
         if k=="font_size" && n>=11 && n<=26 {c.font=n}
         else if k=="refresh_interval_ms" && n>=250 && n<=10000 {c.period=n}
         else if k=="history_minutes" && n>=1 && n<=15 {c.minutes=n}
+        else if k=="compact"&&flag{c.compact=v=="true"}
+        else if k=="desktop_notifications"&&flag{c.notify=v=="true"}
+        else if k=="cpu_limit"&&n>=1&&n<=99{c.cpu_limit=n}
+        else if k=="memory_stall"&&n>=1&&n<=100{c.memory_stall=n}
+        else if k=="io_stall"&&n>=1&&n<=100{c.io_stall=n}
+        else if k=="disk_free_limit"&&n>=5&&n<=99{c.disk_limit=n}
+        else if k=="growth_mib"&&n>=1&&n<=4096{c.growth_mib=n}
+        else if k=="alert_seconds"&&n<=600{c.hold=n}
         else if k=="animations" && flag {c.motion=v=="true"}
         else if k=="show_insights" && flag {c.insights=v=="true"}
         else if k=="group_by_application" && flag {c.grouped=v=="true"}
@@ -96,13 +105,16 @@ fn parse_config(data:str)->Config {
 
 // PSI values and memory availability are hundredths of a percent.
 fn severity(kind:u64,level:u64,pressure:u64,available:u64)->u64 {
+    rank_alert(Config{order:[]},kind,level,pressure,available)
+}
+fn rank_alert(c:Config,kind:u64,level:u64,pressure:u64,available:u64)->u64{
     if level==std.u64.MAX{return 0}
-    if kind==3 {return if level<5{2}else if level<10{1}else{0}}
+    if kind==3 {return if level<5{2}else if level<c.disk_limit{1}else{0}}
     if kind==4 {return lo(level,2)}
     if pressure>10000{return 0}
-    if kind==0 && level>90 && pressure>=500{return 1}
-    if kind==1 && pressure>=100 {return if available<500{2}else{1}}
-    if kind==2 && pressure>=500{return 1}
+    if kind==0 && level>c.cpu_limit && pressure>=500{return 1}
+    if kind==1 && pressure>=c.memory_stall*100 {return if available<500{2}else{1}}
+    if kind==2 && pressure>=c.io_stall*100{return 1}
     0
 }
 struct Alert {
@@ -128,4 +140,7 @@ fn range_seconds(minutes:u64,slot:u64)->u64{
     if slot==1&&minutes>1{return lo(5,minutes)*60}
     if slot==2&&minutes>5{return minutes*60}
     0
+}
+fn alert_name(k:u64)->str{
+    match k{0=>"CPU pressure",1=>"Memory pressure",2=>"Disk I/O pressure",3=>"Low disk space",4=>"Temperature limit",_=>"Sustained memory growth"}
 }

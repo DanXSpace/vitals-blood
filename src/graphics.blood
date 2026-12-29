@@ -159,11 +159,17 @@ fn pci_sample(key:str)->str needs {Kernel}{
 }
 // Some drivers block for the whole measurement. Never hold the
 // delivery lock or stall regular sampling during the sysfs read.
-fn pci_worker(lock:std.sync.Mutex<Delivery>,fd:i32,ready:i32) needs {Kernel}{
+fn auxiliary_worker(lock:std.sync.Mutex<Delivery>,fd:i32,ready:i32) needs {Kernel,Nv,Notify}{
+    let sink=Notifier{};let tried=false
+    defer {if sink.finish!=0{Notify.finish(sink.finish)}}
     let p=PollFd{fd}
     loop{
-        let (quit,key)=lock.with {mut d=>(d.quit,d.pci_key.clone())}
+        let (quit,key,body)=lock.with {mut d=>(d.quit,d.pci_key.clone(),std.mem.replace(mut d.inbox.body,""))}
         if quit{return}
+        if !body.is_empty(){
+            if !tried{sink=notifier();tried=true}
+            if !deliver(sink,body){lock.with {mut d=>d.inbox.failed=true};wake(ready)}
+        }
         let delay:i32 = -1
         if !key.is_empty(){
             let line=pci_sample(key)

@@ -1,7 +1,8 @@
 namespace vitals
 
-@derive(Eq) struct Window {pid:u64,ws:u64,address:str,title:str,name:str}
+@derive(Eq) struct Window {floating:bool=false,pinned:bool=false,pid:u64,ws:u64,address:str,title:str,name:str}
 struct Process {
+    gain:u64=0,span:u64=0,sustained:bool=false,
     pid:u64,start:u64,parent:u64,state:u64,name:str,user:str="",uid:u64=std.u64.MAX,
     threads:u64=0,kernel:bool=false,ticks:u64,rss:u64,io:u64=std.u64.MAX,cpu:u64=std.u64.MAX,pss:u64=std.u64.MAX,
     app:bool=false,root:u64=0,members:u64=1,group:bool=false,partial:bool=false,actions:u64=0,

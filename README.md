@@ -36,6 +36,25 @@ For a desktop entry and package-managed upgrades, follow the [local Arch packagi
 2. Press `Esc`, then `2` to open Processes. Press `/`, type `workspace:3 cpu:>10`, and press `Enter` to find tasks using more than 10% of a core on workspace 3.
 3. Press `G` to switch between applications and individual processes. Select a row with `J` or `K` and press `Enter` to inspect it. If several windows match, select one with `H` or `L` and press `F` to focus it.
 
+### Investigate a slowdown
+
+Press `A` to open Analysis. From a resource graph, move to the spike first and press `Space` to freeze it. Analysis carries the cursor across. Switch views with `1`–`4` or `Tab`. Press `Esc` to return.
+
+| View | What to look for |
+|---|---|
+| `1` Timeline | Press `S` to cycle CPU, memory, combined disk I/O, GPU, download and upload. Hover or use left and right to compare a point with the average of available seconds in the preceding minute. The average needs ten seconds of readings. |
+| `2` Apps | Compare CPU per logical core, resident memory and disk I/O. Use `J` and `K` to scroll, `Enter` to pin or release the first row, or click any row. Press `S` to change the ranking while keeping the pinned app visible. |
+| `3` Growth | An orange `!` marks sustained RSS growth. Check the gain, time span and current footprint. A cache or shared pages can also grow, so this is a reason to investigate a possible leak. |
+| `4` Login | Rank your processes started in the first two minutes of the logind session by CPU time. Opening Vitals during login captures observed CPU time and peak sampled RSS. Opening later shows surviving processes with lifetime CPU time and RSS at launch of Vitals. |
+
+The timeline keeps the name, PID and reading of the top CPU, RSS increase and disk I/O contributors from each scan. It uses the closest scan within 2.5 seconds, even if the process has since exited. These are candidates for investigation. GPU and network charts have no per-process attribution. Group totals exclude duplicate child rows. Summed RSS can count shared pages more than once.
+
+Growth tracking covers up to 4,096 non-kernel applications and standalone processes. By default, the flag requires a gain of at least 16 MiB over at least one minute, with repeated increases of at least 512 KiB at roughly ten-second checkpoints. A gap over five seconds, changed identity or changed group size starts a fresh baseline. The login list retains up to 128 entries for this run. It needs a readable logind session and leader. Short-lived processes between samples may be missed.
+
+### Keep a small monitor open
+
+Press `C` or start `build/vitals-blood --compact` for a 360 × 224 window with the configured panels and a minute of history. Press `C` again or click **Expand** to restore the full view. Hyprland pins the floating monitor across workspaces and restores the previous floating and pinned flags on expansion. Other compositors decide placement. To start compact by default, turn on **Compact mode** in General and press `S`.
+
 ### Follow a process
 
 On Processes (`2`), press `V` for a system-wide process tree. Use `H` to fold a branch or move to its parent and `L` to expand it. Sorting orders siblings. Filters hide nonmatching rows, so a matching child can appear as a root. Press `V` again to restore the previous list.
@@ -69,6 +88,7 @@ Press `6` for CPU temperatures and `5` for the full sensor list, including mothe
 | Keys | Action |
 | --- | --- |
 | `,` | Open Settings |
+| `A` · `C` | Analysis or compact mode |
 | `1` · `2` · `3` · `4` · `5` | Overview, Processes, Network, Storage, Sensors |
 | `6` · `7` · `8` · `9` | CPU, memory, GPU, storage details |
 | `0` · `[` · `]` | Show 60 seconds, up to 5 minutes or the configured longer range |
@@ -95,16 +115,19 @@ Vitals reads per-core clock speeds and temperatures without alert limits when yo
 
 CPU details (`6`) show power from readable Linux package energy counters or a supported CPU hardware monitor. Energy readings need two samples. A dash means the reading isn’t available. The battery status includes wattage when the system battery reports power or both voltage and current. Charging and discharging use the reported status. Vitals runs without elevated privileges.
 
-Activity defaults to one second. Processes and sensors refresh every two seconds, battery every five and mounts every thirty. Desktop events can prompt earlier scans. Hidden views slow to fifteen seconds. Without Hyprland, core metrics work and desktop attribution is unavailable.
+Activity defaults to one second. Processes and sensors refresh every two seconds, battery every five and mounts every thirty. Desktop events can prompt earlier scans. Hidden views slow to fifteen seconds unless desktop notifications are enabled. Without Hyprland, core metrics work and desktop attribution is unavailable.
 
 ## Customise Vitals
 
-Press `,` or click **Settings**. Use `Tab` or `1`–`4` to change sections, up and down to select a row, and left and right to change it. Changes apply immediately. **Done** or `Esc` keeps them for this session. Press `S` to save defaults for future launches. Searches and process history stay in memory.
+Press `,` or click **Settings**. Use `Tab` or `1`–`5` to change sections, up and down to select a row, and left and right to change it. Changes apply immediately. **Done** or `Esc` keeps them for this session. Press `S` to save defaults for future launches. Searches and process history stay in memory.
 
 - **General** adjusts refresh in 250 ms steps, history length, font size, temperature units, animations, grouping, sorting and kernel task visibility. Sort by CPU, memory, disk I/O, name, PID, threads, runtime or user. Changing the refresh rate preserves existing samples. Reducing history discards older samples.
 - **Panels** lets you toggle a resource with `Enter` and move it with the arrows. Keep at least one visible. Network shows receive speed and opens the Network tab. You can also hide insights, the wide Overview workspace sidebar and process sparklines.
 - **Colours** lets you cycle swatches or press `Enter`, type six RGB hex digits and press `Enter` again. Use `Backspace` outside the editor to restore the theme colour. Temperature display supports Celsius, Fahrenheit and Kelvin. Alert thresholds keep their original units.
 - **Presets** offers four layout slots. Select a slot with the arrow keys and press `W` to store the current panel arrangement. Repeat `W` to confirm replacing a saved layout. Press `Enter` to load it, then `S` if you want it as your default. Presets leave timing, colours and process preferences alone.
+- **Alerts** adjusts CPU utilization, memory and I/O stall thresholds, free disk space, RSS growth and delay. CPU alerts also require at least 5% CPU stalls. Automatic delay uses 60 seconds for CPU, 10 seconds for memory, I/O and storage, and 2 seconds for sensor limits. A custom delay applies to those five rules. Growth always needs at least a minute.
+
+Desktop notifications are off by default. Enable them under **Settings → Alerts** with `Enter`. They require `libnotify.so.4` and a desktop notification service. Vitals sends only the alert category and severity. It suppresses duplicate warnings during an incident and rate-limits repeat warnings for two minutes. A critical escalation can notify immediately. With notifications enabled, sampling continues at the normal cadence while hidden. Notification evaluation waits while the display is paused or a process inspection is open. Closing Vitals stops collection.
 
 ### Configuration files
 
@@ -118,6 +141,14 @@ font_size = 14
 refresh_interval_ms = 1000
 history_minutes = 15
 animations = true
+compact = false
+desktop_notifications = false
+cpu_limit = 90
+memory_stall = 1
+io_stall = 5
+disk_free_limit = 10
+growth_mib = 16
+alert_seconds = 0
 resources = ["cpu", "memory", "gpu", "storage"]
 show_insights = true
 group_by_application = true

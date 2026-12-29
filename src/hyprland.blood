@@ -96,7 +96,7 @@ fn windows(path:str,active:bool)->Vec<Window> needs {Kernel,Ipc}{
         if ws<=0||!valid_address(address){continue}
         let title=c_text(Ipc.string(Ipc.prop(obj,c"title")),512)
         let name=c_text(Ipc.string(Ipc.prop(obj,c"class")),128)
-        out.push(Window{pid:pid.to_u64(),ws:ws.to_u64(),address:move address,title:move title,name:move name})
+        out.push(Window{floating:Ipc.num(Ipc.prop(obj,c"floating"))==1,pinned:Ipc.num(Ipc.prop(obj,c"pinned"))==1,pid:pid.to_u64(),ws:ws.to_u64(),address:move address,title:move title,name:move name})
     }
     out.sort_by(|a:Window,b:Window|->std.Ordering{
         if a.ws<b.ws||a.ws==b.ws&&a.address<b.address{.Less}
@@ -164,4 +164,26 @@ fn read_events(mut stream:Stream)->bool needs {Kernel,Ipc}{
         if decode_events(mut stream,data[0..n.to_u64()]){changed=true}
     }
     changed
+}
+
+// Touch only our mapped surface. Remember the original flags so that
+// expanding an already floating or pinned window respects the user's layout.
+struct MiniWindow {address:str="",floating:bool=false,pinned:bool=false}
+fn mini_layout(path:str,mut saved:MiniWindow,small:bool) needs {Kernel,Ipc}{
+    if path.is_empty(){return}
+    for w in windows(path,false){
+        if w.pid!=Kernel.pid().to_u64()||w.name!="vitals-blood"||!valid_address(w.address){continue}
+        let target="window = \"address:${w.address}\""
+        if small{
+            saved=MiniWindow{address:w.address.clone(),floating:w.floating,pinned:w.pinned}
+            if !w.floating{let _=query(path,"dispatch hl.dsp.window.float({action = \"on\", $target})")}
+            let _=query(path,"dispatch hl.dsp.window.resize({x=360,y=224,relative=false, $target})")
+            if !w.pinned{let _=query(path,"dispatch hl.dsp.window.pin({action = \"on\", $target})")}
+        }else if w.address==saved.address{
+            if w.pinned&&!saved.pinned{let _=query(path,"dispatch hl.dsp.window.pin({action = \"off\", $target})")}
+            if w.floating&&!saved.floating{let _=query(path,"dispatch hl.dsp.window.float({action = \"off\", $target})")}
+            saved=MiniWindow{}
+        }
+        return
+    }
 }

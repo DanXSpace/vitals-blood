@@ -1,0 +1,198 @@
+namespace vitals
+
+fn prior_mean(ctx:Live,k:u64,age:u64)->u64{
+    // Equal weight per second even after a refresh interval change.
+    let sum:u64=0;let count:u64=0
+    for j in 1..=60{
+        let v=recent(ctx,k,age+j)
+        if v==std.u64.MAX||v>std.u64.MAX/61{continue}
+        sum+=v;count+=1
+    }
+    if count<10{std.u64.MAX}else{(sum+count/2)/count}
+}
+fn leader_line(label:str,l:Leader,k:u64)->str{
+    if l.pid==0{return "$label   —"}
+    let value=if k==0{usage(l.value,l.partial)}else if k==1{"+${size(l.value)}"}else{"${size(l.value)}/s"}
+    "$label   $value   ${l.name} · ${l.pid}"
+}
+fn timeline(mut ops:Vec<Paint>,ctx:Live,mut s:App) needs {Desktop}{
+    let keys:Vec<u64> = [0,1,23,2,4,5]
+    let names:Vec<str> = ["CPU","Memory","Disk I/O","GPU","Download","Upload"]
+    let k=keys[s.analysis_metric]
+    let w=s.w;let h=lo(210,sub(s.h,281));let span=w-32
+    let age=if s.cursor==0{"Now"}else{"-${s.cursor}s"}
+    let v=metric_value(k,recent(ctx,k,s.cursor))
+    let normal=metric_value(k,prior_mean(ctx,k,s.cursor))
+    button(mut ops,ctx,mut s,15,103,7,"S ${names[s.analysis_metric]}",115)
+    text(mut ops,ctx,123,103,14,1,"$age  $v")
+    if w>505{text(mut ops,ctx,w-246,103,13,11,"Prior minute avg   $normal")}
+    chart(mut ops,ctx,15,118,span,h,k,s.range)
+    s.graph=Hit{x:15,y:118,w:span+1,h,event:0}
+    box(mut ops,ctx,15+(s.range-s.cursor)*span/s.range,118,1,h,11)
+    let y=137+h
+    text(mut ops,ctx,15,y,12,11,"-${s.range}s")
+    text(mut ops,ctx,80,y,12,11,if w>505{"← → Inspect   ·   0 [ ] Range   ·   S Metric"}else{"Prior min   $normal"})
+    text(mut ops,ctx,w-42,y,12,11,"Now")
+    y+=28
+    let at=sub(sample(ctx,0,99),s.cursor*1000)
+    let j=nearest_interval(ctx.leaders,at)
+    text(mut ops,ctx,15,y,13,1,"Top contributors · nearest scan")
+    if j==ctx.leaders.len(){text(mut ops,ctx,15,y+24,12,11,"No process sample nearby");return}
+    let f=ctx.leaders[j]
+    let lines:Vec<str> = [leader_line("CPU",f.cpu,0),leader_line("RSS",f.memory,1),leader_line("I/O",f.io,2)]
+    for i in 0..3{text(mut ops,ctx,15,y+23+i*21,13,i+2,clip(lines[i],(w-28)/8))}
+    if s.h>y+135{text(mut ops,ctx,15,y+98,12,11,clip("CPU per core · RSS increase since last scan · disk I/O · correlation only",(w-28)/8))}
+}
+@derive(Copy) struct Ranked {index:u64,value:u64}
+fn growing(p:Process,c:Config)->bool{p.sustained&&p.gain>=c.growth_mib*1024}
+fn application_list(ctx:Live,s:App)->Vec<Ranked>{
+    let rows=Vec.new<Ranked>()
+    for j in 0..ctx.tasks.len(){
+        let p=ctx.tasks[j]
+        if p.kernel||(!p.group&&p.root!=0){continue}
+        let value=if s.analysis_tab==2{p.gain}else if s.analysis_sort==0{p.cpu}else if s.analysis_sort==1{p.rss}else{p.io}
+        if s.analysis_tab==2{
+            if p.gain==0{continue}
+            if growing(p,s.config){value+=1000000000000}
+        }
+        rows.push(Ranked{index:j,value:if value==std.u64.MAX{0}else{value}})
+    }
+    rows.sort_by(|a:Ranked,b:Ranked| -> std.Ordering {
+        if a.value>b.value{.Less}else if a.value<b.value{.Greater}else{.Equal}
+    })
+    rows
+}
+fn comparison(mut ops:Vec<Paint>,ctx:Live,mut s:App) needs {Desktop}{
+    let w=s.w;let narrow=w<590
+    let growth=s.analysis_tab==2;let login=s.analysis_tab==3
+    let rows=if login{Vec.new<Ranked>()}else{application_list(ctx,s)}
+    let apps=s.analysis_tab==1
+    let pinned=rows.len()
+    if apps&&s.reference.pid!=0{
+        for i in 0..rows.len(){
+            let j=rows[i].index
+            if identity(ctx,j)==s.reference&&ctx.tasks[j].uid==s.reference_uid{pinned=i;break}
+        }
+        if pinned==rows.len(){s.reference=Identity{}}
+    }
+    let fixed=pinned<rows.len()
+    let count=if login{ctx.login.rows.len()}else{rows.len()}
+    let chars=(w-30)/8
+    let note=if login{
+        if ctx.login.start==0{"Login time unavailable"}
+        else if ctx.login.late{"Login survivors · lifetime CPU"}
+        else{"First 2 min · observed CPU and peak RSS"}
+    }else if growth{"!  Rising RSS · ≥${s.config.growth_mib} MiB over ≥60s"}else{"S  Sort by ${sort_title(s.analysis_sort)} · CPU per core"}
+    if !growth&&!login{tap(mut s,12,82,w-24,30,115)}
+    text(mut ops,ctx,15,102,13,7,clip(note,chars))
+    let col=if narrow{15}else{w-350}
+    if !narrow{text(mut ops,ctx,15,132,12,11,"Application · PID")}
+    let x2=col+if narrow{100}else{114}
+    let x3=col+if narrow{192}else{228}
+    let first=if login{"Started"}else if growth{"Gain"}else{"CPU"}
+    text(mut ops,ctx,col,132,12,11,first)
+    text(mut ops,ctx,x2,132,12,11,if login{"CPU time"}else if growth{"Span"}else{"RSS*"})
+    text(mut ops,ctx,x3,132,12,11,if login||growth{"RSS"}else{"Disk I/O"})
+    let height:u64=if narrow{48}else{28}
+    let n=hi(1,sub(s.h,183)/height)
+    s.analysis_scroll=lo(s.analysis_scroll,sub(count,n))
+    if count==0{text(mut ops,ctx,15,169,13,11,if growth{"No growing applications"}else{"No samples available"})}
+    for j in 0..lo(n,count){
+        let index=j+s.analysis_scroll
+        let y=158+j*height
+        if fixed{
+            if j==0{index=pinned}
+            else{index-=1;if index>=pinned{index+=1}}
+        }
+        if apps{
+            if j==0{box(mut ops,ctx,12,y-17,w-24,height-1,if fixed{18}else{8})}
+            tap(mut s,12,y-17,w-24,height-1,7000000+rows[index].index)
+        }
+        let name="";let a="";let b="";let c="";let risk=false
+        if login{
+            let l=ctx.login.rows[index]
+            name="${l.name} · ${l.pid}";a="+${(l.start-ctx.login.start)/100}s"
+            b="${l.ticks/100}.${l.ticks/10%10}s";c=size(l.peak)
+        }else{
+            let p=ctx.tasks[rows[index].index]
+            risk=growing(p,s.config)
+            name="${p.name} · ${p.pid}"
+            if growth{a="+${size(p.gain)}";b="${p.span/1000}s";c=size(p.rss)}
+            else{a=usage(p.cpu,p.partial);b=size(p.rss);c=if p.io==std.u64.MAX{"—"}else{"${size(p.io)}/s"}}
+        }
+        if risk{name="! $name"}
+        if fixed&&j==0{name="◆ $name"}
+        text(mut ops,ctx,15,y,13,if risk{5}else{1},clip(name,if narrow{chars}else{(col-24)/8}))
+        if narrow{y+=20}
+        text(mut ops,ctx,col,y,13,2,a);text(mut ops,ctx,x2,y,13,3,b);text(mut ops,ctx,x3,y,13,6,c)
+    }
+    if count>n{box(mut ops,ctx,w-7,143+s.analysis_scroll*height*n/count,3,hi(3,n*height*n/count),7)}
+}
+fn analysis_view(mut ops:Vec<Paint>,ctx:Live,mut s:App) needs {Desktop}{
+    let w=s.w
+    text(mut ops,ctx,15,30,19,7,"Analysis")
+    button(mut ops,ctx,mut s,w-153,29,if s.paused{5}else{4},if s.paused{"Resume"}else{"Pause"},32)
+    button(mut ops,ctx,mut s,w-78,29,7,"< Back",27)
+    let names:Vec<str> = ["Timeline","Apps","Growth","Login"]
+    let step=(w-20)/4
+    for i in 0..4{
+        let x=14+i*step;let active=i==s.analysis_tab
+        text(mut ops,ctx,x,65,13,if active{7}else{11},if w>=460{"${i+1}  ${names[i]}"}else{names[i].clone()})
+        box(mut ops,ctx,x,74,step-8,if active{2}else{1},if active{7}else{8})
+        tap(mut s,x,43,step-4,36,49+i)
+    }
+    if s.analysis_tab==0{timeline(mut ops,ctx,mut s)}else{comparison(mut ops,ctx,mut s)}
+}
+fn analysis_event(ctx:Live,mut s:App,e:u64){
+    if s.analysis_tab==1&&(e==13||e>=7000000){
+        let rows=application_list(ctx,s)
+        if rows.is_empty(){return}
+        let j=if e==13{rows[lo(s.analysis_scroll,rows.len()-1)].index}else{e-7000000}
+        if j>=ctx.tasks.len(){return}
+        let id=identity(ctx,j)
+        if s.reference==id||e==13&&s.reference.pid!=0{s.reference=Identity{}}
+        else{s.reference=id;s.reference_uid=ctx.tasks[j].uid}
+        return
+    }
+    if e==27||e==97{s.page=s.return_page;s.cursor=s.return_cursor;return}
+    if e==32{s.paused=!s.paused;return}
+    if e==9||e>=49&&e<=52{
+        s.analysis_tab=if e==9{(s.analysis_tab+1)%4}else{e-49}
+        s.analysis_scroll=0;return
+    }
+    if s.analysis_tab==0{
+        if e==115{s.analysis_metric=(s.analysis_metric+1)%6}
+        if e==130||e==104{s.cursor=lo(s.range,s.cursor+1)}
+        if e==131||e==108{s.cursor=sub(s.cursor,1)}
+        if e==48||e==91||e==93{
+            let span=range_seconds(s.config.minutes,if e==48{0}else if e==91{1}else{2})
+            if span>0{s.range=span;s.cursor=0;s.return_cursor=lo(s.return_cursor,span)}
+        }
+    }else{
+        if e==115&&s.analysis_tab==1{s.analysis_sort=(s.analysis_sort+1)%3;s.analysis_scroll=0}
+        if e==129||e==106||e==135{s.analysis_scroll+=1}
+        if e==128||e==107||e==134{s.analysis_scroll=sub(s.analysis_scroll,1)}
+        if e==132{s.analysis_scroll=sub(s.analysis_scroll,5)}
+        if e==133{s.analysis_scroll+=5}
+    }
+}
+fn compact_view(mut ops:Vec<Paint>,ctx:Live,mut s:App) needs {Desktop}{
+    let w=s.w
+    text(mut ops,ctx,12,24,15,7,"Vitals")
+    button(mut ops,ctx,mut s,w-162,24,if s.paused{5}else{4},if s.paused{"Resume"}else{"Pause"},32)
+    button(mut ops,ctx,mut s,w-85,24,7,"C Expand",99)
+    let n=s.config.order.len()
+    let h=lo(100,(s.h-67)/n)
+    for j in 0..n{
+        let k=s.config.order[j];let y=36+j*h
+        let label=if k==2&&ctx.data.estimated{"GT awake"}else{title(k)}
+        text(mut ops,ctx,12,y+h/2+4,12,k+2,label)
+        chart(mut ops,ctx,86,y+3,w-181,h-6,k,60)
+        text(mut ops,ctx,w-86,y+h/2+4,12,1,clip(metric_value(k,metric(ctx,k)),11))
+        tap(mut s,10,y,w-20,h,if k==4{51}else{200+k})
+    }
+    let alert=alert_index(s)
+    let status=if !s.message.is_empty(){s.message.clone()}else if alert<5{alert_name(alert)}else{"↓ ${rate(metric(ctx,4))}   ↑ ${rate(metric(ctx,5))}"}
+    text(mut ops,ctx,12,s.h-10,12,if alert<5{5}else{11},clip(status,(w-96)/8))
+    text(mut ops,ctx,w-86,s.h-10,12,11,temperature(metric(ctx,6),s.config.unit))
+}

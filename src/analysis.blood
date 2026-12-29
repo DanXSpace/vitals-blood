@@ -1,0 +1,108 @@
+namespace vitals
+
+// One owner per workload. Grouped descendants never compete with their
+// owning application. Keep names and PID only for the interval leaders.
+struct Leader {name:str="",pid:u64=0,value:u64=0,partial:bool=false}
+struct Interval {at:u64,cpu:Leader=Leader{},memory:Leader=Leader{},io:Leader=Leader{}}
+fn lead(mut top:Leader,p:Process,v:u64,partial:bool){
+    if v==std.u64.MAX||v<=top.value{return}
+    top=Leader{name:clip(p.name,48),pid:p.pid,value:v,partial}
+}
+@derive(Copy) struct Growth {
+    start:u64,uid:u64,group:bool,members:u64,last:u64,rss:u64,
+    since:u64,base:u64,checkpoint:u64,prior:u64,rises:u64=0,latest:u64=0
+}
+fn growth(p:Process,at:u64)->Growth{
+    Growth{start:p.start,uid:p.uid,group:p.group,members:p.members,last:at,rss:p.rss,
+        since:at,base:p.rss,checkpoint:at,prior:p.rss}
+}
+fn profile(mut records:Map<u64,Growth>,mut tasks:Vec<Process>,stamp:u64)->Interval{
+    let next=Map.with_capacity<u64,Growth>(lo(4096,records.len()+32))
+    let frame=Interval{at:stamp}
+    for p in mut tasks{
+        p.span=0;p.gain=0;p.sustained=false
+        if p.kernel||(!p.group&&p.root!=0){continue}
+        lead(mut frame.cpu,p,p.cpu,p.partial)
+        lead(mut frame.io,p,p.io,false)
+        let g=growth(p,stamp)
+        if records.get_cloned(p.pid) is .Some(old){
+            if old.start==p.start&&old.uid==p.uid&&old.group==p.group&&stamp>old.last&&stamp-old.last<=5000{
+                lead(mut frame.memory,p,sub(p.rss,old.rss),false)
+                if p.members==old.members&&stamp-old.since<=900000&&p.rss>=old.base&&p.rss+1024>=old.prior{
+                    g=old;g.last=stamp;g.rss=p.rss
+                    if stamp-g.checkpoint>=10000{
+                        if p.rss>=g.prior+512{g.rises+=1;g.latest=stamp}
+                        g.checkpoint=stamp;g.prior=p.rss
+                    }
+                    p.gain=p.rss-g.base;p.span=stamp-g.since
+                    p.sustained=p.span>=60000&&g.rises*15000>=p.span&&sub(stamp,g.latest)<=15000
+                }
+            }
+        }
+        if next.len()<4096{next.insert(p.pid,g)}
+    }
+    records=move next
+    frame
+}
+fn keep_interval(mut frames:Vec<Interval>,move f:Interval,span:u64){
+    if !frames.is_empty()&&frames[frames.len()-1].at/1000==f.at/1000{
+        frames[frames.len()-1]=move f;return
+    }
+    trim_intervals(mut frames,f.at,span)
+    frames.push(move f)
+}
+fn trim_intervals(mut frames:Vec<Interval>,now:u64,span:u64){
+    if frames.is_empty()||sub(now,frames[0].at)<=span{return}
+    let next=Vec.with_capacity<Interval>(frames.len())
+    for old in move std.mem.replace(mut frames,[]){if sub(now,old.at)<=span{next.push(move old)}}
+    frames=move next
+}
+fn nearest_interval(frames:Vec<Interval>,at:u64)->u64{
+    let index=frames.len();let distance:u64=2501
+    for j in 0..frames.len(){
+        let t=frames[j].at
+        let gap=hi(t,at)-lo(t,at)
+        if gap<distance{index=j;distance=gap}
+    }
+    index
+}
+
+// The logind session leader's /proc start time shares the boot-time
+// clock with our task samples, including time spent suspended.
+fn login_start() -> u64 needs {std.sys.Env,std.sys.Fs,Kernel}{
+    let id=std.os.env("XDG_SESSION_ID") ?? ""
+    if id.is_empty()||id.contains("/")||id.contains(".."){return 0}
+    let owner=std.u64.MAX;let leader:u64=0
+    for line in file("/run/systemd/sessions/$id").lines(){
+        if line.starts_with("UID="){owner=number(line[4..line.len()])}
+        if line.starts_with("LEADER="){leader=number(line[7..line.len()])}
+    }
+    if owner!=Kernel.uid().to_u64()||leader==0||leader>4194304{return 0}
+    let .Some(p)=parse_stat(leader,file("/proc/$leader/stat")) else{return 0}
+    p.start
+}
+struct Launch {pid:u64,start:u64,name:str,ticks:u64,peak:u64}
+struct Login {start:u64=0,uid:u64=0,late:bool=false,done:bool=false,rows:Vec<Launch> = []}
+fn startups(mut log:Login,tasks:Vec<Process>,at:u64){
+    if log.start==0||log.done{return}
+    let end=log.start+12000
+    if at/10>end{
+        log.done=true
+        if !log.rows.is_empty(){return}
+        log.late=true
+    }
+    for p in tasks{
+        if p.group||p.kernel||p.uid!=log.uid||p.start<log.start||p.start>end{continue}
+        let found=false
+        for l in mut log.rows{
+            if l.pid==p.pid&&l.start==p.start{
+                l.ticks=p.ticks;l.peak=hi(l.peak,p.rss);found=true;break
+            }
+        }
+        if !found{log.rows.push(Launch{pid:p.pid,start:p.start,name:clip(p.name,48),ticks:p.ticks,peak:p.rss})}
+    }
+    log.rows.sort_by(|a:Launch,b:Launch| -> std.Ordering {
+        if a.ticks>b.ticks{.Less}else if a.ticks<b.ticks{.Greater}else{.Equal}
+    })
+    if log.rows.len()>128{log.rows=log.rows.slice(0,128)}
+}

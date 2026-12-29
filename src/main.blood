@@ -8,7 +8,7 @@ fn preferences() -> Config needs {std.sys.Env,std.sys.Fs} {
 
 fn needs_details(app:App)->bool{app.page==4||(app.page==6&&app.previous==0)}
 fn session(move config:Config,face:u64,window:u64,mut screen:Screen,lock:std.sync.Mutex<Delivery>,ready:i32,control:i32,pci:i32) needs {Desktop,Wayland,Startup,Kernel,Ipc,std.sys.Fs,std.sys.Env}{
-    let ctx=Live{face,window,period:config.period,span:config.minutes*60000,palette:palette()}
+    let ctx=Live{login:Login{start:login_start(),uid:Kernel.uid().to_u64()},face,window,period:config.period,span:config.minutes*60000,palette:palette()}
     defer free_fonts(mut ctx)
     defer clear_icons(mut ctx)
     let home=std.os.env("HOME") ?? ""
@@ -19,8 +19,12 @@ fn session(move config:Config,face:u64,window:u64,mut screen:Screen,lock:std.syn
     let font_stamp=modified(font_config)
     let colour_stamp=modified(colours_file)
     let app=create(move config)
+    let small=app.config.compact
+    let mini=MiniWindow{};let placed=false
+    let saved_w:i32=1040;let saved_h:i32=720
     graph_palette(mut ctx.palette,app.config.colours)
     let requested=""
+    let notices=Notices{}
     let dirty=true
     let first=true
     let theme=now(1)+500
@@ -43,12 +47,21 @@ fn session(move config:Config,face:u64,window:u64,mut screen:Screen,lock:std.syn
                 if changed{app.thread_ready=true;dirty=true}
             }
         }
-        if !app.hidden&&!app.paused&&(app.mode==.Browse||app.mode==.Search||app.mode==.Settings){
+        if (!app.hidden||app.config.notify)&&!app.paused&&(app.mode==.Browse||app.mode==.Search||app.mode==.Settings){
             let update=acquire(mut ctx,lock)
             if update>0{
                 if update==2||!app.ready{rebuild(ctx,mut app)}
                 app.ready=true
                 diagnose(ctx,mut app)
+                if app.config.notify{
+                    let risk=false
+                    for p in ctx.tasks{if growing(p,app.config){risk=true;break}}
+                    let body=notice(mut notices,app,risk)
+                    if !body.is_empty(){
+                        if pci>=0{lock.with {mut d=>d.inbox.body=move body};wake(pci)}
+                        else{app.message="Notification worker unavailable"}
+                    }
+                }
                 dirty=true
             }
         }
@@ -70,13 +83,32 @@ fn session(move config:Config,face:u64,window:u64,mut screen:Screen,lock:std.syn
             }
             theme=now(1)+500
         }
+        if app.config.notify{
+            let failed=lock.with {mut d=>std.mem.replace(mut d.inbox.failed,false)}
+            if failed{app.message="Desktop notifications unavailable";dirty=true}
+        }
+        let compact=app.config.compact&&app.mode==.Browse
+        if small!=compact{
+            if compact{
+                let width:Vec<i32> = [0];let height:Vec<i32> = [0]
+                if Desktop.size(window,mut width,mut height){saved_w=width[0];saved_h=height[0]}
+            }
+            let _=Desktop.min_size(window,if compact{320}else{360},if compact{200}else{360})
+            let _=Desktop.above(window,compact)
+            let _=Desktop.resize_window(window,if compact{360}else{saved_w},if compact{224}else{saved_h})
+            small=compact;dirty=true
+        }
         if dirty&&app.ready&&!app.hidden{
             if app.mode==.Inspect||app.mode==.Confirm{ctx.seen=false}
             dirty=!render(mut ctx,mut app,mut screen)
             if first&&!dirty{first=false;release_startup_pages()}
         }
+        if !first&&placed!=compact{
+            mini_layout(socket_path(),mut mini,compact)
+            placed=compact
+        }
         if pci>=0{
-            let key=if gpu_page(app)&&!app.hidden&&!app.paused&&app.gpu_key.starts_with("gpu/AMD/"){app.gpu_key.clone()}else{""}
+            let key=if gpu_page(app)&&!compact&&!app.hidden&&!app.paused&&app.gpu_key.starts_with("gpu/AMD/"){app.gpu_key.clone()}else{""}
             if key!=requested{
                 requested=key.clone()
                 lock.with {mut d=>d.pci_key=move key;d.pci_text=""}
@@ -93,7 +125,7 @@ fn session(move config:Config,face:u64,window:u64,mut screen:Screen,lock:std.syn
         if e==1{break}
         if e==5||e==6{
             app.hidden=e==5
-            lock.with {mut d=>d.visible=e==6}
+            lock.with {mut d=>d.visible=e==6||app.config.notify}
             wake(control)
             if app.hidden{continue}
             dirty=true
@@ -128,8 +160,9 @@ fn session(move config:Config,face:u64,window:u64,mut screen:Screen,lock:std.syn
         dirty=true
     }
 }
-fn run()->u8 needs {Nv,std.tasks.Tasks,Desktop,Wayland,Startup,Kernel,Ipc,std.sys.Fs,std.sys.Env}{
+fn run()->u8 needs {Nv,std.tasks.Tasks,Notify,Desktop,Wayland,Startup,Kernel,Ipc,std.sys.Fs,std.sys.Env}{
     let cfg=preferences()
+    if std.os.args().contains("--compact"){cfg.compact=true}
     let control=Kernel.event(0,0x80800)
     defer close_fd(control)
     // Grow the descriptor table once before SDL and the worker share it.
@@ -141,10 +174,10 @@ fn run()->u8 needs {Nv,std.tasks.Tasks,Desktop,Wayland,Startup,Kernel,Ipc,std.sy
     let _=Desktop.hint(c"SDL_APP_ID",c"vitals-blood",2)
     if !Desktop.init(32){return 1}
     defer Desktop.quit()
-    let window=Desktop.window(c"Vitals for Omarchy",1040,720,0x2020)
+    let window=Desktop.window(c"Vitals for Omarchy",if cfg.compact{360}else{1040},if cfg.compact{224}else{720},0x2020)
     if window==0{return 1}
     defer Desktop.destroy(window)
-    let _=Desktop.min_size(window,360,360)
+    if cfg.compact{let _=Desktop.min_size(window,320,200);let _=Desktop.above(window,true)}else{let _=Desktop.min_size(window,360,360)}
     let display=Desktop.pointer(Desktop.props(window),c"SDL.window.wayland.display",0)
     if display==0{return 1}
     let shm=bind_shm(display)
@@ -164,7 +197,7 @@ fn run()->u8 needs {Nv,std.tasks.Tasks,Desktop,Wayland,Startup,Kernel,Ipc,std.sy
     let lock=std.sync.Mutex.new(Delivery{})
     scope{
         let job=fork {worker(socket,lock,period,control,ready)}
-        let bus=fork {if pci>=0{pci_worker(lock,pci,ready)}}
+        let bus=fork {if pci>=0{auxiliary_worker(lock,pci,ready)}}
         session(move cfg,face,window,mut screen,lock,ready,control,pci)
         lock.with {mut d=>d.quit=true}
         wake(control)
@@ -176,7 +209,7 @@ fn run()->u8 needs {Nv,std.tasks.Tasks,Desktop,Wayland,Startup,Kernel,Ipc,std.sy
     0
 }
 pub fn main()->u8{
-    provide {std.Unsafe}{provide {Nv,std.sys.Host,std.tasks.PoolTasks,Startup,Desktop,Kernel,Wayland,Ipc}{run()}}
+    provide {std.Unsafe}{provide {Nv,Notify,std.sys.Host,std.tasks.PoolTasks,Startup,Desktop,Kernel,Wayland,Ipc}{run()}}
 }
 
 fn modified(path:Vec<u8>)->(u64,u64,u64) needs {Kernel}{

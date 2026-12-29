@@ -95,7 +95,7 @@ fn render(mut ctx:Live,mut app:App,mut screen:Screen) ->bool needs {Desktop,Wayl
     if surface==0||!Desktop.size(ctx.window,mut w,mut h)||!Desktop.pixels(ctx.window,mut pw,mut ph){return false}
     if w[0]<=0||h[0]<=0||pw[0]<=0||ph[0]<=0{return false}
     let width=pw[0].to_u64();let height=ph[0].to_u64()
-    let zoom=hi(1,lo(app.config.font*100/14,lo(w[0].to_u64()*100/320,h[0].to_u64()*100/350)))
+    let zoom=hi(1,lo(app.config.font*100/14,lo(w[0].to_u64()*100/320,h[0].to_u64()*100/if app.config.compact&&app.mode==.Browse{200}else{350})))
     screen.zoom=zoom
     ctx.width=w[0].to_u64()*100/zoom;ctx.height=h[0].to_u64()*100/zoom
     let index:u64=0

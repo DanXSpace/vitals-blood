@@ -58,15 +58,18 @@ fn drain(fd:i32) needs {Kernel}{
 // Keep full-width counters inline and leave instantaneous details in Metrics.
 @derive(Copy)
 struct Series {
+    disk_io:u64=std.u64.MAX,
     cpu:u64,memory:u64,gpu:u64,storage:u64,download:u64,upload:u64,
     cpu_stall:u64,memory_stall:u64,io_stall:u64,thermal:u64,free_disk:u64,available:u64
 }
 fn series(v:Vec<u64>)->Series{
-    Series{cpu:v[0],memory:v[1],gpu:v[2],storage:v[3],download:v[4],upload:v[5],
+    Series{disk_io:if v.len()>24&&v[23]<std.u64.MAX-v[24]{v[23]+v[24]}else{std.u64.MAX},cpu:v[0],memory:v[1],gpu:v[2],storage:v[3],download:v[4],upload:v[5],
         cpu_stall:v[8],memory_stall:v[9],io_stall:v[10],thermal:v[21],free_disk:v[26],available:v[27]}
 }
 struct Point {period:u64=0,at:u64,values:Series,mount:str,alarm:str,sensor:str}
 struct Delivery {
+    inbox:Inbox=Inbox{},
+    leaders:Vec<Interval> = [],
     pci_key:str="",pci_text:str="",
     period:u64=0,
     target:ThreadTarget=ThreadTarget{},thread_lines:Vec<ThreadRow> = [],thread_ready:bool=false,
@@ -76,6 +79,7 @@ struct Delivery {
     scanned:u64=0,scan:bool=false,tasks:Vec<Process> = [],data:Metrics=Metrics{}
 }
 struct Live {
+    leaders:Vec<Interval> = [],login:Login=Login{},
     pci_key:str="",pci_text:str="",
     devices:Vec<Device> = [],
     scanned:u64=0,
@@ -97,12 +101,13 @@ fn append_point(mut ctx:Live,move point:Point){
 }
 fn acquire(mut ctx:Live,lock:std.sync.Mutex<Delivery>)->u64{
     let pending=lock.with {mut d =>
-        let result=Delivery{pci_key:d.pci_key.clone(),pci_text:d.pci_text.clone(),period:d.period,visible:d.visible,quit:d.quit,details:d.details}
+        let result=Delivery{inbox:std.mem.replace(mut d.inbox,Inbox{}),pci_key:d.pci_key.clone(),pci_text:d.pci_text.clone(),period:d.period,visible:d.visible,quit:d.quit,details:d.details}
         std.mem.replace(mut d,move result)
     }
     let update:u64=0
     if pending.pci_text!=ctx.pci_text||pending.pci_key!=ctx.pci_key{ctx.pci_text=move pending.pci_text;ctx.pci_key=move pending.pci_key;update=1}
-    if pending.scan{ctx.scanned=pending.scanned;ctx.tasks=move pending.tasks;update=2}
+    for f in move pending.leaders{keep_interval(mut ctx.leaders,move f,ctx.span)}
+    if pending.scan{startups(mut ctx.login,pending.tasks,pending.scanned);ctx.scanned=pending.scanned;ctx.tasks=move pending.tasks;update=2}
     if !pending.points.is_empty(){
         ctx.data=move pending.data
         for j in 0..pending.frames.len(){
@@ -139,7 +144,7 @@ fn sample(ctx:Live,n:u64,k:u64)->u64{
     let v=p.values
     match k{
         0=>v.cpu,1=>v.memory,2=>v.gpu,3=>v.storage,4=>v.download,5=>v.upload,
-        8=>v.cpu_stall,9=>v.memory_stall,10=>v.io_stall,21=>v.thermal,26=>v.free_disk,27=>v.available,
+        23=>v.disk_io,8=>v.cpu_stall,9=>v.memory_stall,10=>v.io_stall,21=>v.thermal,26=>v.free_disk,27=>v.available,
         _=>std.u64.MAX
     }
 }
@@ -178,6 +183,7 @@ fn worker(socket:str,lock:std.sync.Mutex<Delivery>,initial:u64,control:i32,ready
     let changed=false
     let last_scan:u64=0
     let counters=Counters{}
+    let records=Map.new<u64,Growth>()
     defer nv_close(counters.nv)
     let before=Previous{}
     let thread_target=ThreadTarget{}
@@ -234,15 +240,17 @@ fn worker(socket:str,lock:std.sync.Mutex<Delivery>,initial:u64,control:i32,ready
         if measure||refresh{
             let data=Metrics{}
             let tasks=Vec.new<Process>()
+            let leaders=Interval{at:stamp}
             if measure{
                 let clock=now(1)
                 let reset=last==0||sub(stamp,last)>sub(clock,awake)+10||sub(stamp,last)>step*2+100
-                if reset{let nv=counters.nv;counters=Counters{details,nv};before=Previous{}}
+                if reset{records=Map.new<u64,Growth>();let nv=counters.nv;counters=Counters{details,nv};before=Previous{}}
                 data=collect_metrics(mut counters,stamp)
                 awake=clock;last=stamp;due=stamp+step
             }
             if refresh{
                 tasks=scan_tasks(socket,mut handles,mut before,stamp)
+                leaders=profile(mut records,mut tasks,stamp)
                 last_scan=stamp;changed=false
                 scan=stamp+if active{2000}else{15000}
                 if !regular&&!measure&&period==1000{scan=due+period}
@@ -256,7 +264,7 @@ fn worker(socket:str,lock:std.sync.Mutex<Delivery>,initial:u64,control:i32,ready
                     d.extra=Metrics{}
                     d.data=move data
                 }
-                if refresh{d.scanned=stamp;d.tasks=move tasks;d.scan=true}
+                if refresh{keep_interval(mut d.leaders,move leaders,900000);d.scanned=stamp;d.tasks=move tasks;d.scan=true}
             }
             wake(ready)
         }
@@ -283,6 +291,7 @@ fn retime(mut ctx:Live,period:u64,span:u64){
     ctx.period=period;ctx.capacity=lo(3602,span/(period-10)+2+keep.len())
     for p in move keep{append_point(mut ctx,move p)}
     if ctx.span!=span{
+        trim_intervals(mut ctx.leaders,newest,span)
         for device in mut ctx.devices{
             let old=std.mem.replace(mut device.trend,Trend{})
             for d in old.slots{

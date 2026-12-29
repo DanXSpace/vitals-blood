@@ -28,6 +28,8 @@ extern service Desktop {
     fn hint(name:std.ffi.CStr,value:std.ffi.CStr,priority:i32)->bool="SDL_SetHintWithPriority"
     fn init(flags:u32)->bool="SDL_Init"
     fn window(title:std.ffi.CStr,w:i32,h:i32,flags:u64)->u64="SDL_CreateWindow"
+    fn resize_window(window:u64,w:i32,h:i32)->bool="SDL_SetWindowSize"
+    fn above(window:u64,enabled:bool)->bool="SDL_SetWindowAlwaysOnTop"
     fn min_size(window:u64,w:i32,h:i32)->bool="SDL_SetWindowMinimumSize"
     fn destroy(window:u64)="SDL_DestroyWindow"
     fn props(window:u64)->u32="SDL_GetWindowProperties"

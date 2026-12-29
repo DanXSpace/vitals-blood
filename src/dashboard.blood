@@ -9,7 +9,7 @@ fn button(mut ops:Vec<Paint>,ctx:Live,mut s:App,x:u64,y:u64,c:u64,name:str,event
 }
 fn title(k:u64)->str {match k {0=>"CPU",1=>"Memory",2=>"GPU",3=>"Storage",4=>"Network",_=>"Sensors"}}
 fn metric_value(k:u64,v:u64)->str {
-    if k==4||k==5{return rate(v)}
+    if k==4||k==5||k==23{return rate(v)}
     pct(v)
 }
 // n intervals have n+1 endpoints. Round to the same second for drawing and hover.
@@ -24,7 +24,7 @@ fn chart(mut ops:Vec<Paint>,ctx:Live,x:u64,y:u64,w:u64,h:u64,k:u64,range:u64) ne
         data.push(sample)
     }
     if k>3 {for v in mut data {if v!=std.u64.MAX{v=scaled(v,peak,100)}}}
-    plot(mut ops,ctx,x,y,w,h,if k==4{6}else{k+2},data,0)
+    plot(mut ops,ctx,x,y,w,h,if k==4{6}else if k==5{26}else if k==23{5}else{k+2},data,0)
 }
 fn header(mut ops:Vec<Paint>,ctx:Live,mut s:App)->u64 needs {Desktop}{
     let w=s.w
@@ -84,10 +84,10 @@ fn insight(mut ops:Vec<Paint>,ctx:Live,mut s:App,y:u64)->u64 needs {Desktop}{
     let a=s.alerts[k]
     let t=sub(s.last,a.began)/1000
     let evidence=match k {
-        0=>"CPU ${pct(a.evidence)} >90% + stalls ${hundredths(a.supporting)} ≥5%",
-        1=>if s.w<400{"RAM ${hundredths(a.evidence)} stalls · ${hundredths(a.supporting)} available"}else{"Memory stalls ${hundredths(a.evidence)} ≥1% · ${hundredths(a.supporting)} available"},
-        2=>"I/O stalls ${hundredths(a.evidence)} ≥5%",
-        3=>"${a.detail} ${pct(a.evidence)} free <${if a.level==2{5u64}else{10u64}}%",
+        0=>"CPU ${pct(a.evidence)} >${s.config.cpu_limit}% + stalls ${hundredths(a.supporting)} ≥5%",
+        1=>if s.w<400{"RAM ${hundredths(a.evidence)} stalls · ${hundredths(a.supporting)} available"}else{"Memory stalls ${hundredths(a.evidence)} ≥${s.config.memory_stall}% · ${hundredths(a.supporting)} available"},
+        2=>"I/O stalls ${hundredths(a.evidence)} ≥${s.config.io_stall}%",
+        3=>"${a.detail} ${pct(a.evidence)} free <${if a.level==2{5u64}else{s.config.disk_limit}}%",
         _=>temperature_line(a.detail,s.config.unit)
     }
     let c:u64=if a.level==2{9}else{5}

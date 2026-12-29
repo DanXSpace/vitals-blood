@@ -111,6 +111,19 @@ fn handle(ctx:Live,mut s:App,event:u64)->bool needs {Desktop,Kernel,std.sys.Fs,s
     if !s.ready{return true}
     s.message=""
     if s.mode==.Settings{settings_event(ctx,mut s,e);return true}
+    if s.mode==.Browse&&s.config.compact{
+        if e==99||e==27{s.config.compact=false;return true}
+        if e==32{s.paused=!s.paused;return true}
+        if e==44||e==97||e>=49&&e<=57||e>=200&&e<204{s.config.compact=false}else{return true}
+    }
+    if e==99&&s.mode==.Browse{s.config.compact=true;return true}
+    if s.mode==.Browse&&s.page==7{analysis_event(ctx,mut s,e);return true}
+    if e==97&&s.mode==.Browse{
+        s.return_page=s.page;s.return_cursor=s.cursor
+        s.analysis_tab=0;s.analysis_metric=if s.page==6{if s.previous==2{3}else{lo(2,s.previous)}}else if s.page==2{4}else if s.page==3{2}else{0}
+        s.page=7;s.analysis_scroll=0
+        return true
+    }
     if e==44&&s.mode==.Browse{open_settings(mut s);return true}
     if s.mode==.Inspect||s.mode==.Confirm{inspection_event(ctx,mut s,e);return true}
     let down=e==106||e==129||e==135||e==133
@@ -231,6 +244,9 @@ fn draw(mut ops:Vec<Paint>,ctx:Live,mut s:App) needs {Desktop,Kernel,std.sys.Fs,
     let w=ctx.width
     if w==0{return}
     s.w=w;s.h=ctx.height
+    if s.config.compact&&s.mode==.Browse&&s.ready&&w>=280&&s.h>=175{
+        s.rendered=true;compact_view(mut ops,ctx,mut s);return
+    }
     if w<240 || s.h<260 || !s.ready{
         text(mut ops,ctx,12,24,13,1,if s.ready{"Expand tile"}else{"Vitals · Sampling"})
 
@@ -241,6 +257,7 @@ fn draw(mut ops:Vec<Paint>,ctx:Live,mut s:App) needs {Desktop,Kernel,std.sys.Fs,
     if s.mode==.Inspect||s.mode==.Confirm{inspect(mut ops,ctx,mut s)}
     else if s.mode==.Settings{settings_panel(mut ops,ctx,mut s)}
     else if s.mode==.Help{help(mut ops,ctx,mut s)}
+    else if s.page==7{analysis_view(mut ops,ctx,mut s)}
     else{
         let y=header(mut ops,ctx,mut s)
         if s.page<2 {
@@ -253,6 +270,13 @@ fn draw(mut ops:Vec<Paint>,ctx:Live,mut s:App) needs {Desktop,Kernel,std.sys.Fs,
     box(mut ops,ctx,14,y,w-28,1,8)
     if !s.message.is_empty(){text(mut ops,ctx,14,y+23,12,5,clip(s.message,(w-26)/8))}
     else if s.mode==.Settings{text(mut ops,ctx,14,y+23,12,11,if w>=530{"Tab  Section    S  Save defaults    Esc  Done"}else{"Tab  Section   Esc  Done"})}
+    else if s.page==7&&s.mode==.Browse{
+        let hint=match s.analysis_tab{
+            0=>"← → Inspect · S Metric · Space Pause",1=>if s.reference.pid==0{"Enter Pin · J/K Scroll · S Sort"}else{"Enter Unpin · J/K Scroll · S Sort"},
+            2=>"! Sustained growth · possible leak",_=>"Login window · first 120 seconds"
+        }
+        text(mut ops,ctx,14,y+23,12,11,clip(hint,(w-25)/8))
+    }
     else if s.mode==.Search{text(mut ops,ctx,14,y+23,12,11,clip("Enter apply · Esc clear · pid:42 threads:>4 cpu:>10 mem:>1GiB io:>1MiB user:alex",(w-25)/8))}
     else if s.mode==.Inspect||s.mode==.Confirm{
         let hint=if s.mode==.Confirm{"Esc  Cancel"}else if s.watch.exited{"Esc  Back"}else if s.paused{"Esc  Back · Space  Resume"}else{"Esc  Back · Space  Pause"}
@@ -263,7 +287,10 @@ fn draw(mut ops:Vec<Paint>,ctx:Live,mut s:App) needs {Desktop,Kernel,std.sys.Fs,
         let rx=rate(metric(ctx,4))
         let tx=rate(metric(ctx,5))
         let line=if w>620 {"↓ $rx   ↑ $tx   $cpu     CPU / core · P PSS · * summed RSS"}else{"↓ $rx   ↑ $tx   $cpu"}
-        text(mut ops,ctx,14,y+23,12,11,clip(line,(w-26)/8))
+        let reserve:u64=if w>820{364}else if w>=500{221}else{113}
+        text(mut ops,ctx,14,y+23,12,11,clip(line,(w-reserve)/8))
+        button(mut ops,ctx,mut s,w-reserve+4,y+23,7,"A Analysis",97)
+        if w>=500{button(mut ops,ctx,mut s,w-reserve+107,y+23,7,"C Compact",99)}
         if w>820 {button(mut ops,ctx,mut s,w-146,y+23,7,"?  Shortcuts",63)}
     }
 

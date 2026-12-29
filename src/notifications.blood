@@ -1,0 +1,50 @@
+namespace vitals
+
+// Only fixed text leaves Vitals. Never include commands, PIDs, user names,
+// sensor names, windows, mount paths or other sampled strings.
+shareable extern service Notify {
+    @indirect fn init(fp:u64,name:std.ffi.CStr)->i32
+    @indirect fn create(fp:u64,title:std.ffi.CStr,@ptr body:[u8],icon:std.ffi.CStr)->u64
+    @indirect fn show(fp:u64,item:u64,error:u64)->i32
+    @indirect fn release(fp:u64,item:u64)
+    @indirect fn finish(fp:u64)
+}
+struct Inbox {body:str="",failed:bool=false}
+struct Notices {levels:Vec<u64> = Vec.filled<u64>(6,0),sent:Vec<u64> = Vec.filled<u64>(6,0)}
+fn notice(mut state:Notices,s:App,growth:bool)->str{
+    let out=Vec.new<str>()
+    for k in 0..6{
+        let level=if k==5{if growth{1u64}else{0}}else if s.alerts[k].dismissed{0}else{s.alerts[k].level}
+        let previous=state.levels[k]
+        state.levels[k]=level
+        if !s.config.notify||level<=previous{continue}
+        if level<2&&state.sent[k]!=0&&sub(s.last,state.sent[k])<120000{continue}
+        state.sent[k]=s.last
+        let label=alert_name(k)
+        out.push(if level==2{"Critical · $label"}else{label.clone()})
+    }
+    std.text.join(out," · ")
+}
+// libnotify and its D-Bus calls are isolated from drawing and regular
+// sampling. GLib owns registered types until process exit.
+struct Notifier {create:u64=0,show:u64=0,release:u64=0,finish:u64=0}
+fn notifier()->Notifier needs {Nv,Notify}{
+    let lib=Nv.open_library(c"libnotify.so.4",2)
+    if lib==0{return Notifier{}}
+    let init=Nv.library_symbol(lib,c"notify_init")
+    let n=Notifier{create:Nv.library_symbol(lib,c"notify_notification_new"),
+        show:Nv.library_symbol(lib,c"notify_notification_show"),
+        release:Nv.library_symbol(lib,c"g_object_unref"),finish:Nv.library_symbol(lib,c"notify_uninit")}
+    if init==0||n.create==0||n.show==0||n.release==0||n.finish==0||Notify.init(init,c"Vitals")==0{
+        return Notifier{}
+    }
+    n
+}
+fn deliver(n:Notifier,body:str)->bool needs {Notify}{
+    if n.create==0{return false}
+    let item=Notify.create(n.create,c"Vitals",terminated(body),c"vitals-blood")
+    if item==0{return false}
+    let ok=Notify.show(n.show,item,0)!=0
+    Notify.release(n.release,item)
+    ok
+}

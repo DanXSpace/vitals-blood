@@ -13,16 +13,20 @@ fn open_settings(mut s:App) needs {std.sys.Fs,std.sys.Env}{
         s.settings.presets.push(move data)
     }
 }
-fn setting_count(tab:u64)->u64{match tab{0=>9,1=>8,2=>7,_=>4}}
+fn setting_count(tab:u64)->u64{match tab{0=>10,1=>8,2=>7,3=>4,_=>7}}
 fn step_choice(n:u64,count:u64,up:bool)->u64{if up{(n+1)%count}else{(n+count-1)%count}}
 fn option(flag:bool)->str{if flag{"On"}else{"Off"}}
 fn setting_label(tab:u64,i:u64)->str{
     if tab==0{
-        let labels:Vec<str>=["Refresh","History","Font size","Temperature","Animations","Group apps","Sort by","Reverse sort","Kernel tasks"]
+        let labels:Vec<str>=["Refresh","History","Font size","Temperature","Animations","Group apps","Sort by","Reverse sort","Kernel tasks","Compact mode"]
         return labels[i].clone()
     }
     if tab==1&&i>=5{return if i==5{"Insights"}else if i==6{"Workspaces"}else{"Sparklines"}}
     if tab==2&&i>=3{return match i{3=>"Disk read",4=>"Download",5=>"Disk write",_=>"Upload"}}
+    if tab==4{
+        let labels:Vec<str> = ["Notifications","CPU busy above","Memory stalls","I/O stalls","Disk free below","RSS growth","Alert delay"]
+        return labels[i].clone()
+    }
     if tab==3{return "Layout ${i+1}"}
     title(i)
 }
@@ -34,7 +38,7 @@ fn setting_value(s:App,i:u64)->str{
             0=>"${c.period} ms",1=>"${c.minutes} min",2=>"${c.font} px",
             3=>if c.unit==0{"Celsius"}else if c.unit==1{"Fahrenheit"}else{"Kelvin"},
             4=>option(c.motion),5=>option(c.grouped),6=>sort_title(c.sort),
-            7=>option(s.reverse),_=>option(c.kernel)
+            7=>option(s.reverse),8=>option(c.kernel),_=>option(c.compact)
         }
     }
     if tab==1{
@@ -49,6 +53,12 @@ fn setting_value(s:App,i:u64)->str{
         if c.colours[i]==std.u64.MAX{return "Theme"}
         return "#${rgb_hex(c.colours[i])}"
     }
+    if tab==4{
+        return match i{
+            0=>option(c.notify),1=>"${c.cpu_limit}%",2=>"${c.memory_stall}%",3=>"${c.io_stall}%",
+            4=>"${c.disk_limit}%",5=>"${c.growth_mib} MiB",_=>if c.hold==0{"Automatic"}else{"${c.hold} s"}
+        }
+    }
     let data=s.settings.presets[i]
     if data.is_empty(){return "Empty"}
     let p=parse_config(data)
@@ -59,6 +69,9 @@ fn cycle_colour(value:u64,up:bool)->u64{
     let choices:Vec<u64> = [std.u64.MAX,0x75baff,0x48d7c1,0xa5db6c,0xf4ca64,0xff9658,0xfa738e,0xe68deb,0xb29aff]
     for i in 0..choices.len(){if value==choices[i]{return choices[step_choice(i,choices.len(),up)]}}
     choices[0]
+}
+fn change_limit(n:u64,min:u64,max:u64,step:u64,up:bool)->u64{
+    if up{lo(max,n+step)}else{hi(min,sub(n,step))}
 }
 fn change_setting(mut s:App,i:u64,up:bool,toggle:bool){
     if s.settings.tab==0{
@@ -72,13 +85,23 @@ fn change_setting(mut s:App,i:u64,up:bool,toggle:bool){
         else if i==5{s.config.grouped=!s.config.grouped;s.tree=false;s.expanded=Identity{}}
         else if i==6{s.config.sort=step_choice(s.config.sort,8,up)}
         else if i==7{s.reverse=!s.reverse}
-        else{s.config.kernel=!s.config.kernel}
+        else if i==8{s.config.kernel=!s.config.kernel}
+        else{s.config.compact=!s.config.compact}
         if i==1{
             let short=range_seconds(s.config.minutes,1)
             let long=range_seconds(s.config.minutes,2)
             if s.range!=60&&s.range!=short&&s.range!=long{s.range=hi(60,hi(short,long));s.cursor=0}
             if s.back_range!=60&&s.back_range!=short&&s.back_range!=long{s.back_range=60;s.back_cursor=0}
         }
+    }else if s.settings.tab==4{
+        if i==0{s.config.notify=!s.config.notify;return}
+        if i==1{s.config.cpu_limit=change_limit(s.config.cpu_limit,1,99,1,up)}
+        if i==2{s.config.memory_stall=change_limit(s.config.memory_stall,1,100,1,up)}
+        if i==3{s.config.io_stall=change_limit(s.config.io_stall,1,100,1,up)}
+        if i==4{s.config.disk_limit=change_limit(s.config.disk_limit,5,99,1,up)}
+        if i==5{s.config.growth_mib=change_limit(s.config.growth_mib,1,4096,4,up)}
+        if i==6{s.config.hold=change_limit(s.config.hold,0,600,5,up)}
+        for alert in mut s.alerts{alert=Alert{}}
     }else if s.settings.tab==1{
         if i==5{s.config.insights=!s.config.insights;return}
         if i==6{s.config.workspace_panel=!s.config.workspace_panel;return}
@@ -134,8 +157,8 @@ fn settings_event(ctx:Live,mut s:App,key:u64) needs {Kernel,std.sys.Fs,std.sys.E
         s.message=if save_file(settings_root(),"config.toml",serialize(s.config,false)){"Settings saved"}else{"Could not save config.toml"}
         return
     }
-    if e==9||e>=49&&e<=52{
-        s.settings.tab=if e==9{(tab+1)%4}else{e-49}
+    if e==9||e>=49&&e<=53{
+        s.settings.tab=if e==9{(tab+1)%5}else{e-49}
         s.settings.first=0;s.settings.row=0
         return
     }
@@ -177,7 +200,7 @@ fn settings_panel(mut ops:Vec<Paint>,ctx:Live,mut s:App) needs {Desktop}{
     let x=(s.w-w)/2
     let right=x+w
     let tab=s.settings.tab
-    let compact=w<470
+    let compact=w<520
     let top=lo(50,sub(s.h,580)/3)
     text(mut ops,ctx,x,top+31,20,1,"Settings")
     if w>=530{text(mut ops,ctx,x+140,top+30,12,11,"Changes apply immediately")}
@@ -188,9 +211,9 @@ fn settings_panel(mut ops:Vec<Paint>,ctx:Live,mut s:App) needs {Desktop}{
         button(mut ops,ctx,mut s,right-145,top+30,4,"S Save",115)
         button(mut ops,ctx,mut s,right-67,top+30,7,"Done",27)
     }
-    let tabs:Vec<str>=["General","Panels","Colours","Presets"]
-    let step=w/4
-    for j in 0..4{
+    let tabs:Vec<str>=["General","Panels","Colours","Presets","Alerts"]
+    let step=w/5
+    for j in 0..5{
         let left=x+step*j
         text(mut ops,ctx,left,top+73,13,if j==tab{7}else{11},if compact{tabs[j].clone()}else{"${j+1}  ${tabs[j]}"})
         box(mut ops,ctx,left,top+84,step-5,if tab==j{2}else{1},if tab==j{7}else{8})
@@ -223,7 +246,7 @@ fn settings_panel(mut ops:Vec<Paint>,ctx:Live,mut s:App) needs {Desktop}{
         }else{
             let column=right-if compact{118}else{167}
             if tab==2{box(mut ops,ctx,x+if compact{98}else{152},base-12,if compact{16}else{65},13,20+i)}
-            let toggle=tab==0&&(i==4||i==5||i>=7)||tab==1&&i>=5
+            let toggle=(tab==4&&i==0)||tab==0&&(i==4||i==5||i>=7)||tab==1&&i>=5
             if !toggle{
                 button(mut ops,ctx,mut s,column-24,base,7,"<",6010+i)
                 button(mut ops,ctx,mut s,right-18,base,7,">",6020+i)
@@ -237,6 +260,7 @@ fn settings_panel(mut ops:Vec<Paint>,ctx:Live,mut s:App) needs {Desktop}{
         0=>"↑ ↓ Select   ← → Change",
         1=>"Enter Toggle   ← → Move",
         2=>if s.settings.editing{"RRGGBB   Enter Apply"}else{"← → Cycle   Enter Hex   ⌫ Auto"},
+        4=>match s.settings.row{0=>"Desktop alerts · opt in",1=>"Also requires ≥5% CPU stalls",5=>"Sustained growth for ≥60s",6=>"Automatic uses per-alert delays",_=>"← → Change threshold"},
         _=>"Enter Load"
     }
     text(mut ops,ctx,x,y,12,11,hint)

@@ -143,12 +143,20 @@ Inspection preserves the selected snapshot while live collection continues. Keep
 
 Process controls act on one explicitly selected process. Recheck identity and permission at action time and use stable Linux process handles where available. Protect Vitals and critical session components. Require confirmation for SIGTERM and separate explicit confirmation with a data-loss warning for SIGKILL. Never escalate automatically. Label suspend and resume clearly and report failures. Command lines are copied only by explicit action. Do not log command arguments or window titles by default.
 
+### Session analysis and notifications
+
+Keep recent scan leaders available by sample time even when an application exits. Compare measurements against the preceding minute and identify likely contributors without asserting causality. Allow pinning one application for live comparisons. Distinguish sustained growth from one-off allocations. Separate observed login costs from lifetime counters of surviving processes. Keep these records in memory only.
+
+Offer configurable pressure thresholds and opt-in desktop notifications. Send only generic issue categories and severity. Deduplicate sustained incidents, allow critical escalations and keep monitoring usable without a notification service.
+
 ### Desktop interaction
 
 Use Prototype A's terminal-inspired layout, the workspace filters from its second design and the expanded CPU visualisation from its third. Keep horizontal tabs, a large central area and a compact status bar with network activity, temperatures and uptime. Selecting a resource replaces the central area while preserving summaries. Escape restores the previous context.
 
 | Input | Behaviour |
 |---|---|
+| A | Timeline attribution, application comparison, sustained growth and login costs |
+| C | Toggle compact monitoring and restore the previous layout |
 | 1–5 | Overview, Processes, Network, Storage and Sensors, in order |
 | J/K or Up/Down | Navigate rows while preserving selection by identity |
 | H/L or Left/Right | Collapse or expand groups, or choose a destination during inspection |
@@ -161,7 +169,7 @@ Respect text entry when shortcuts conflict. Support plain text and combined filt
 
 Use four summaries at wide and medium widths, a two-by-two layout when narrow and a single column at very narrow widths. Preserve actions and essential table columns. Use aligned monospace numbers, thin lines, subtle area fills, labelled resource colours, restrained transitions, visible focus, high contrast, configurable font size, HiDPI and fractional scaling. Respect reduced motion. Verify screen-reader behaviour and document any unsupported functionality.
 
-Follow the active Omarchy palette and font live. Provide a fallback theme and keep core monitoring usable without Hyprland. Offer optional file-based settings for appearance, sampling, history, dashboard order, insight visibility, grouping and sorting. Recover valid preferences individually and explain invalid settings. No automatic session-state writes. Leave window placement to the compositor.
+Follow the active Omarchy palette and font live. Provide a fallback theme and keep core monitoring usable without Hyprland. Offer optional file-based settings for appearance, sampling, history, dashboard order, insight visibility, grouping and sorting. Recover valid preferences individually and explain invalid settings. No automatic session-state writes. Leave normal window placement to the compositor. Compact mode can float, resize and pin Vitals’ own window on Hyprland. Restore its original flags when expanding.
 
 ### Distribution and privacy
 
@@ -220,7 +228,7 @@ Publish the benchmark procedure, hardware, compositor, display scale, window siz
 
 - Windows, macOS, a separate terminal interface, a floating overlay as the primary UI and automatic replacement of btop.
 - Advanced battery analytics, power profiling, CPU throttling detection and process context-switch analysis.
-- Persistent history, an always-on daemon, a bar widget, desktop notifications and background recording after exit.
+- Persistent history, an always-on daemon, a bar widget and background recording after exit.
 - Docker-specific grouping or management, per-application bandwidth accounting, SMART diagnostics, file discovery and space reclamation.
 - Whole-group termination, priority changes, service management, automatic remediation and privileged helpers.
 - Drag-and-drop dashboard editing, Flatpak and AppImage packaging.
