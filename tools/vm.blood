@@ -1,0 +1,124 @@
+namespace tools
+fn guest() needs {OS,std.sys.Fs,std.sys.Process,std.sys.Stdio} fails {std.sys.IoError}{
+    assert OS.parent()==1&&std.sys.Fs.exists("/vitals-test-initramfs")?
+    let dir="/run/test"
+    let env:Vec<str> = ["/usr/bin/env","PATH=/usr/bin","HOME=/run/test","XDG_RUNTIME_DIR=/run/test","WLR_BACKENDS=headless","WLR_RENDERER=pixman","WLR_LIBINPUT_NO_DEVICES=1","XDG_CURRENT_DESKTOP=sway"]
+    std.sys.Stdio.write_out(run(dir,plus(env,["CHECK_BATTERY=1","proc-bench"])))?
+    std.sys.write_text("$dir/config","swaybg_command -\nxwayland disable\ndefault_border none\noutput * mode 1024x720\n")?
+    let server=launch(plus(env,["sway","--unsupported-gpu","-c","$dir/config"]),"")
+    defer finish(server,true)
+    pause(2000)
+    for e in std.sys.Fs.list(dir)?{
+        if e.name.starts_with("sway-ipc."){env.push("SWAYSOCK=$dir/${e.name}")}
+        if e.name.starts_with("wayland-")&&!e.name.ends_with(".lock"){env.push("WAYLAND_DISPLAY=${e.name}")}
+    }
+    let workers=launch(plus(env,["load-test"]),"$dir/ready")
+    pause(2000)
+    assert read("$dir/ready").contains("READY")
+    let app=launch(plus(env,["vitals-blood"]),"")
+    pause(3000)
+    for i in 0..2{
+        assert run(dir,plus(env,["swaymsg","-rt","get_tree"])).contains("vitals-blood")
+        std.sys.Stdio.write_out("Mapped RSS ${field("/proc/$app/status","VmRSS")} KiB\n")?
+        if i==0{std.sys.write_text("$dir/ready-for-s3","ready")?;pause(4000)}
+    }
+    let log=run(dir,plus(env,["proc-bench"]))
+    std.sys.Stdio.write_out(log)?
+    let count:u64=0
+    for line in log.lines(){if !line.is_empty(){assert num(words(line)[3])>=1000;count+=1}}
+    assert count==8&&field("/proc/$app/io","write_bytes")==0
+    finish(workers,true);pause(4000)
+    let _=run(dir,plus(env,["swaymsg","[pid=$app] kill"]))
+    finish(app,false)
+}
+fn unix_socket(path:str)->i32 needs {OS}{
+    assert path.len()<108
+    let fd=OS.socket(1,1,0)
+    assert fd>=0
+    let addr:Vec<u8> = [1,0]
+    for b in z(path){addr.push(b)}
+    if OS.connect(fd,addr,addr.len().to_u32())==0{return fd}
+    let _=OS.close(fd)
+    -1
+}
+fn wake_guest(path:str) needs {OS}{
+    let fd:i32= -1
+    for retry in 0..100{fd=unix_socket(path);if fd>=0{break};pause(50)}
+    assert fd>=0
+    defer {let _=OS.close(fd)}
+    let buf=Vec.filled<u8>(4096,0)
+    let log=""
+    let step:u64=0
+    for retry in 0..1100{
+        let n=OS.recv(fd,mut buf,4096,64)
+        if n<0{pause(50);continue}
+        assert n>0
+        log.push(std.text.from_utf8_slice(buf[0..n.to_u64()]) ?? "")
+        if step==2&&log.contains("\"WAKEUP\""){return}
+        if step==0&&log.contains("\"QMP\"")||step==1&&log.contains("\"SUSPEND\""){
+            if step==1{pause(3000)}
+            let op=if step==0{"qmp_capabilities"}else{"system_wakeup"}
+            let msg="{\"execute\":\"$op\"}\n"
+            assert OS.send(fd,msg,msg.len(),16384)==msg.len().to_i64()
+            step+=1
+        }
+    }
+    assert false
+}
+fn hardware(tmp:str,root:str) needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Env} fails {std.sys.IoError}{
+    let _=run(".",["iasl","-p","$tmp/battery","tests/hardware/battery.asl"])
+    let _=run(root,["ln","init","usr/bin/load-test"])
+    prepare("$tmp/probe")
+    let _=run(".",["cp","tests/hardware/verify.blood","$tmp/probe/main.blood"])
+    let _=run("$tmp/probe",["env","BLOOD_CPU=generic","blood","build","--release","--opt","3","-o","$root/usr/bin/proc-bench"])
+    let _=run("tools",["env","BLOOD_CPU=generic","blood","build","--release","-o","$root/exercise"])
+    let _=run(".",["cp",std.os.env("BINARY") ?? "build/vitals-blood","$root/usr/bin/vitals-blood"])
+    let _=run(".",["cp","/usr/bin/env","/usr/bin/sway","/usr/bin/swaymsg","$root/usr/bin/"])
+    let libs=Set.new<str>()
+    for exe in std.sys.Fs.list("$root/usr/bin")?{
+        for line in run(root,["ldd","usr/bin/${exe.name}"]).lines(){
+            for w in words(line){if w.starts_with("/"){let _=libs.insert(w.clone())}}
+        }
+    }
+    for lib in libs.items_view(){let _=run(".",["cp","-L",lib.clone(),"$root/usr/lib/"])}
+    for lib in ["libxkbcommon.so.0","libwayland-cursor.so.0","libwayland-egl.so.1"]{let _=run(".",["cp","-L","/usr/lib/$lib","$root/usr/lib/"])}
+    let _=run(".",["cp","-r","/usr/share/xkeyboard-config-2","$root/usr/share/"])
+    let _=run(".",["cp",run(".",["fc-match","-f","%{file}","monospace"]),"$root/usr/share/fonts/"])
+    std.sys.write_text("$root/etc/fonts/fonts.conf","<fontconfig><dir>/usr/share/fonts</dir><cachedir>/run/test/cache</cachedir></fontconfig>")?
+    std.sys.write_text("$root/etc/passwd","tester:x:1000:1000::/run/test:/usr/bin/env\n")?
+}
+fn vm(tmp:str,pressure:bool) needs {OS,std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Stdio} fails {std.sys.IoError}{
+    let root="$tmp/root"
+    for dir in ["dev","proc","sys","tmp","run/test","usr/bin","usr/lib","usr/share/fonts","etc/fonts"]{std.sys.Fs.make_dir_all("$root/$dir")?}
+    for name in ["lib","lib64","bin"]{let _=run(root,["ln","-s",if name=="bin"{"usr/bin"}else{"usr/lib"},name.clone()])}
+    let _=run("tests/guest",["env","BLOOD_CPU=generic","blood","build","--release","--opt","3","-o","$root/init"])
+    let _=run(".",["cp","-L","/usr/lib/ld-linux-x86-64.so.2","/usr/lib/libc.so.6","$root/usr/lib/"])
+    std.sys.write_text("$root/vitals-test-initramfs","")?
+    let kernel=run(".",["uname","-r"]).trim().clone()
+    let args:Vec<str> = ["timeout",if pressure{"420"}else{"70"},std.os.env("QEMU") ?? "qemu-system-x86_64","-accel","kvm","-nodefaults","-no-reboot","-display","none","-serial","stdio","-nic","none","-kernel","/usr/lib/modules/$kernel/vmlinuz","-initrd","$tmp/ramdisk","-append","console=ttyS0 quiet panic=1 psi=1"]
+    if pressure{
+        let _=run(tmp,["truncate","-s","16M","io"])
+        let _=run(tmp,["truncate","-s","512M","swap"])
+        let _=run(tmp,["chmod","600","swap"])
+        let _=run(tmp,["mkswap","swap"])
+        args=plus(args,["-cpu","host","-m","256","-smp","1","-drive","file=$tmp/io,if=virtio,format=raw,readonly=on,throttling.iops-read=50","-drive","file=$tmp/swap,if=virtio,format=raw"])
+    }else{
+        hardware(tmp,root)?
+        args=plus(args,["-cpu",std.os.env("VM_CPU") ?? "Nehalem","-smp","2","-m","1280","-qmp","unix:$tmp/qmp,server=on,wait=off","-acpitable","file=$tmp/battery.aml"])
+    }
+    let _=run(root,["bsdtar","--format=newc","-cf","../ramdisk","."])
+    if pressure{
+        let log=run(".",args).replace("\r","")
+        assert log.contains("COMPLETE")
+        std.sys.Stdio.write_out("phase,elapsed_ms,cpu_pct,cpu_psi_bp,memory_psi_bp,io_psi_bp,available_bp\n")?
+        for line in log.lines(){if line.starts_with("TRACE,"){std.sys.Stdio.write_out("${line[6..line.len()]}\n")?}}
+    }else{
+        let pid=launch(args,"$tmp/log")
+        wake_guest("$tmp/qmp")
+        let status:Vec<i32> = [0]
+        assert OS.wait(pid,mut status,0)==pid
+        let log=read("$tmp/log")
+        std.sys.Stdio.write_out(log)?
+        assert status[0]==0&&log.contains("Guest returned from sleep")&&log.contains("GUEST PASS")
+    }
+}

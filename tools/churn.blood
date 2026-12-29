@@ -1,0 +1,53 @@
+namespace tools
+fn matches(pid:i32,watched:Set<str>)->u64 needs {OS,std.sys.Fs} fails {std.sys.IoError}{
+    let hits:u64=0
+    let buf=Vec.filled<u8>(256,0)
+    for e in std.sys.Fs.list("/proc/$pid/fd")?{
+        let n=OS.link(z("/proc/$pid/fd/${e.name}"),mut buf,256)
+        if n<=0{continue}
+        let target=std.text.from_utf8_slice(buf[0..n.to_u64()]) ?? ""
+        if watched.contains(target.split(" ")[0]){hits+=1}
+    }
+    hits
+}
+fn stats(pid:i32,watched:Set<str>)->str needs {OS,std.sys.Fs} fails {std.sys.IoError}{
+    let cur=observe(pid)?
+    assert cur.peak<25600&&cur.writes==0
+    let hits=matches(pid,watched)?
+    "\"matches\":$hits,\"fds\":${cur.fds},\"rss_kib\":${cur.rss},\"peak_kib\":${cur.peak},\"write_bytes\":0"
+}
+fn churn(d:Display,pid:i32,digest:str) needs {OS,std.sys.Process,std.sys.Fs,std.sys.Stdio} fails {std.sys.IoError}{
+    let watched=Set.new<str>()
+    let start=ns()
+    std.sys.Stdio.write_out("{\"sha256\":\"$digest\",\"mode\":\"accelerated\"}\n{\"baseline\":{${stats(pid,watched)?}}}\n")?
+    for batch in 1..11{
+        let jobs=Vec.new<i32>()
+        for i in 0..50{
+            let child=launch(["sleep","45"],"")
+            jobs.push(child)
+            let _=watched.insert("/proc/$child/stat")
+            let _=watched.insert("/proc/$child/io")
+        }
+        // Require all 100 stat and io handles simultaneously on the test host.
+        for retry in 0..150{if matches(pid,watched)?==100{break};pause(80)}
+        assert matches(pid,watched)?==100
+        let loaded=stats(pid,watched)?
+        for i in 0..10{
+            let width=if i%2==0{"800"}else{"1024"}
+            change(d,if i%2==0{"output * mode 800x600"}else{"output * mode 1024x720"})
+            change(d,"workspace 2");pause(80)
+            assert query(d,"get_workspaces",".[]|select(.focused)|.name")?=="2"
+            change(d,"workspace 1");pause(80)
+            assert query(d,"get_tree","..|objects|select(.pid==$pid and .visible)|.rect.width")?==width
+            let _=stats(pid,watched)?
+        }
+        for job in jobs{let _=OS.kill(job,15)}
+        for job in jobs{finish(job,true)}
+        for retry in 0..150{if matches(pid,watched)?==0{break};pause(80)}
+        assert matches(pid,watched)?==0
+        std.sys.Stdio.write_out("{\"batch\":$batch,\"loaded\":{$loaded,\"opened\":50},\"cleared\":{${stats(pid,watched)?}}}\n")?
+    }
+    change(d,"[pid=$pid] kill")
+    finish(pid,false)
+    std.sys.Stdio.write_out("{\"completed\":true,\"children\":500,\"cycles\":100,\"seconds\":${(ns()-start)/1000000000},\"exit_code\":0}\n")?
+}

@@ -18,13 +18,14 @@ Vitals follows your Omarchy palette and monospace font. It keeps history in memo
 
 Use a normal user account in a Wayland session. Install [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25) and put `blood` on your `PATH`. The official compiler requires an x86-64-v3 build machine. The resulting executable targets baseline x86-64.
 
-On Arch, the build tools are Git, Clang, Make and Binutils. Runtime dependencies are `glibc`, `sdl3`, `cairo`, `fontconfig`, `wayland`, `json-c`, `libxkbcommon` and a TrueType font. Use a kernel with pidfd support.
+On Arch, the build tools are Git, Clang, Coreutils and Binutils. Runtime dependencies are `glibc`, `sdl3`, `cairo`, `fontconfig`, `wayland`, `json-c`, `libxkbcommon` and a TrueType font. Use a kernel with pidfd support.
 
 ```sh
 git clone https://github.com/DanXSpace/vitals-blood.git
 cd vitals-blood
-make build
-./build/vitals-blood
+cd tools
+blood run -- build
+../build/vitals-blood
 ```
 
 For a desktop entry and package-managed upgrades, follow the [local Arch packaging guide](packaging/README.md). Choose either `vitals-blood` or `vitals-blood-bin`. The local binary build requires glibc 2.42 or newer. Neither package changes your keybindings.
@@ -78,10 +79,10 @@ sort_by = "cpu"
 
 ## Verification and limits
 
-`make test` runs Blood tests and Python 3 integration drivers. `make smoke` opens temporary windows and switches focus between test windows. `make present` requires wayland-protocols and a compositor supporting presentation feedback. See the [verification report](docs/validation.md) for measurement instructions. Hardware coverage depends on readable procfs, sysfs and hwmon data. GPU support targets the first awake AMD device. Intel and NVIDIA GPU telemetry is outside this release. Cairo controls currently lack a screen-reader accessibility tree. No X11 backend.
+From `tools/`, run `blood run -- test` for unit and integration tests. Use `blood run -- smoke` for the private Sway checks and `blood run -- present` for compositor presentation feedback. The [tool guide](tools/README.md) lists commands and dependencies. Hardware coverage depends on readable procfs, sysfs and hwmon data. GPU support targets the first awake AMD device. Intel and NVIDIA GPU telemetry is outside this release. Cairo controls currently lack a screen-reader accessibility tree. No X11 backend.
 
 ## Inside Vitals
 
-The [application](src/main.blood), [sampling worker](src/sampler.blood), [Linux collectors](src/metrics.blood), [process controls](src/processes.blood), [Hyprland integration](src/hyprland.blood) and [Wayland renderer](src/wayland.blood) are written in Blood. Blood calls installed system libraries through its foreign function interface. Python and shell scripts support verification and packaging. Neither is needed to run Vitals.
+The [application](src/main.blood), [sampling worker](src/sampler.blood), [Linux collectors](src/metrics.blood), [process controls](src/processes.blood), [Hyprland integration](src/hyprland.blood) and [Wayland renderer](src/wayland.blood) are written in Blood. Blood calls installed system libraries through its foreign function interface. The [build, test and packaging tools](tools/main.blood) are also Blood. Arch packaging generates the Bash-format recipes required by makepkg in the release directory.
 
 Released under the [MIT licence](LICENSE).

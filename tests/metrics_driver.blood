@@ -1,22 +1,421 @@
 namespace vitals
-fn driver() needs {Kernel,std.sys.Fs,std.sys.Stdio} fails {std.sys.IoError}{
-    let c=Counters{}
-    let request=Vec.filled<u64>(2,0)
-    let ctx=Live{}
-    loop{
-        if Kernel.take(0,mut request,16)!=16{break}
-        if request[1]!=0{c=Counters{}}
-        ctx.data=collect_metrics(mut c,request[0])
-        for k in 0..32{
-            let count=if k==18||k==19||k==30{hi(1,ctx.data.cores.len())}else{1u64}
-            for i in 0..count{std.sys.Stdio.write_out("V $k $i ${reading(ctx,k,i)}\n")?}
-            for i in 0..256{
-                let s=info(ctx,k,i)
-                if s.is_empty(){break}
-                std.sys.Stdio.write_out("T $k $s\n")?
-            }
-        }
-        std.sys.Stdio.write_out("END\n")?
+fn command(args:Vec<str>) needs {std.sys.Process}{
+    let cmd=std.sys.command(args[0])
+    for i in 1..args.len(){std.sys.arg(mut cmd,args[i])}
+    let _=try {std.sys.Process.run(cmd)?}catch{_=>{assert false;return}}
+}
+fn remove_tree(path:str) needs {std.sys.Process}{
+    assert path.starts_with("sys/")&&!path.contains("..")
+    command(["rm","-rf",path.clone()])
+}
+fn put(path:str,value:str) needs {std.sys.Fs} fails {std.sys.IoError}{
+    if path.contains("/"){std.sys.Fs.make_dir_all(std.path.parent(path) ?? ".")?}
+    std.sys.write_text(path,"$value\n")?
+}
+fn records(count:u64,cores:bool)->str{
+    let lines=Vec.new<str>()
+    for i in 0..count{
+        lines.push(if cores{"cpu$i 123456789 20000 12345678 1234567890 1234567 0 1234567 0 0 0"}else{"7 $i loop$i 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"})
+    }
+    std.text.join(lines,"\n")
+}
+fn page(ctx:Live,k:u64)->Vec<str>{
+    let lines=Vec.new<str>()
+    for i in 0..256{
+        let line=info(ctx,k,i)
+        if line.is_empty(){break}
+        lines.push(line.clone())
+    }
+    lines
+}
+pub fn main() fails {std.sys.IoError}{
+    provide {std.sys.Host,Kernel}{
+        assert std.sys.Fs.exists(".fixture")?
+        if std.os.args()[0]=="basic"{basic()?}else{production()?}
     }
 }
-pub fn main() fails {std.sys.IoError}{provide {std.sys.Host,Kernel}{driver()?}}
+fn basic() needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,Kernel} fails {std.sys.IoError}{
+    let ctx=Live{}
+    let c=Counters{}
+    put("proc/stat","cpu 100 0 0 500 0 0 0 0 100 0\ncpu0 100 0 0 400")?
+    put("proc/meminfo","MemTotal: 30000 kB\nMemAvailable: 18600 kB\nCached: 6200 kB")?
+    put("proc/pressure/cpu","some avg10=9.87 avg60=0.00 avg300=0.00 total=0")?
+    put("proc/uptime","133.65 100.61")?
+    assert reading(ctx,0,0)==std.u64.MAX
+    c=Counters{}
+    ctx.data=collect_metrics(mut c,1000)
+    assert reading(ctx,0,0)==std.u64.MAX&&reading(ctx,1,0)==38&&reading(ctx,13,0)==6200&&reading(ctx,27,0)==6200
+    assert reading(ctx,7,0)==133&&reading(ctx,8,0)==987&&reading(ctx,9,0)==std.u64.MAX
+    put("proc/stat","cpu 110 0 0 650 0 0 0 0 110 0\ncpu0 110 0 0 400")?
+    ctx.data=collect_metrics(mut c,2000)
+    assert reading(ctx,0,0)==6&&reading(ctx,17,0)==1&&reading(ctx,18,0)==100&&reading(ctx,18,1)==std.u64.MAX
+    c=Counters{}
+    ctx.data=collect_metrics(mut c,3000)
+    assert reading(ctx,0,0)==std.u64.MAX
+    put("sys/block/sda/diskseq","3")?
+    put("sys/class/net/eth0/ifindex","2")?
+    put("proc/self/mounts","/dev/sda / ext4 rw 0 0\n/dev/sdb /external ext4 rw 0 0")?
+    put("stats","1000 250 220 4096")?
+    put("external/stats","1000 35 20 4096")?
+    put("proc/net/dev","eth0: 0 0 0 0 0 0 0 0 0 0")?
+    put("proc/diskstats","8 0 sda 10 0 0 0 10 0 0 0")?
+    c=Counters{}
+    ctx.data=collect_metrics(mut c,4000)
+    assert reading(ctx,4,0)==std.u64.MAX&&reading(ctx,23,0)==std.u64.MAX
+    assert reading(ctx,3,0)==75&&reading(ctx,25,0)==22&&reading(ctx,26,0)==2
+    assert page(ctx,20).len()==1&&page(ctx,20)[0]=="/external"
+    put("proc/net/dev","eth0: 3000 0 0 0 0 0 0 0 1500 0")?
+    put("proc/diskstats","8 0 sda 10 0 3000 0 10 0 1500 0")?
+    ctx.data=collect_metrics(mut c,5500)
+    assert reading(ctx,4,0)==2000&&reading(ctx,5,0)==1000
+    assert reading(ctx,23,0)==1024000&&reading(ctx,24,0)==512000
+    put("proc/net/dev","eth0: 120 0 0 0 0 0 0 0 110 0")?
+    put("proc/diskstats","8 0 sda 10 0 120 0 10 0 110 0")?
+    ctx.data=collect_metrics(mut c,7000)
+    assert reading(ctx,4,0)==std.u64.MAX&&reading(ctx,24,0)==std.u64.MAX
+    put("proc/net/dev","eth0: 5000 0 0 0 0 0 0 0 6000 0")?
+    put("proc/diskstats","8 0 sda 10 0 5000 0 10 0 6000 0")?
+    put("sys/class/net/eth0/ifindex","4")?
+    put("sys/block/sda/diskseq","5")?
+    ctx.data=collect_metrics(mut c,8000)
+    assert reading(ctx,4,0)==std.u64.MAX&&reading(ctx,23,0)==std.u64.MAX
+    let gpu="sys/class/drm/card7/device/"
+    put("${gpu}vendor","0x1002")?
+    put("${gpu}gpu_busy_percent","77")?
+    put("${gpu}mem_info_vram_total","1073741824")?
+    put("${gpu}mem_info_vram_used","536870912")?
+    let chip="sys/class/hwmon/hwmon7/"
+    put("${chip}name","amdgpu")?
+    put("${chip}temp1_label","edge")?
+    put("${chip}temp1_input","64000")?
+    put("${chip}temp2_label","junction")?
+    put("${chip}temp2_input","90000")?
+    put("${chip}temp2_max","89000")?
+    put("${chip}temp2_crit","95000")?
+    put("${chip}power1_average","48000000")?
+    put("${chip}fan1_input","654")?
+    put("${chip}freq1_input","1320000000")?
+    let sysbat="sys/class/power_supply/BAT1/"
+    let peripheral="sys/class/power_supply/controller/"
+    put("${peripheral}type","Battery")?
+    put("${peripheral}scope","Device")?
+    put("${peripheral}capacity","98")?
+    ctx.data=collect_metrics(mut c,11000)
+    assert reading(ctx,2,0)==77&&reading(ctx,16,0)==64&&reading(ctx,21,0)==1
+    assert reading(ctx,28,0)==90&&reading(ctx,29,0)==89
+    assert reading(ctx,22,0)==std.u64.MAX&&page(ctx,22).is_empty()
+    assert std.text.join(page(ctx,2),"\n").contains("VRAM")
+    assert std.text.join(page(ctx,2),"\n").contains("654")
+    assert std.text.join(page(ctx,2),"\n").contains("1320")
+    put("${chip}temp2_input","99000")?
+    put("${sysbat}type","Battery")?
+    put("${sysbat}scope","System")?
+    put("${sysbat}capacity","75")?
+    put("${sysbat}status","Charging")?
+    ctx.data=collect_metrics(mut c,18000)
+    assert reading(ctx,21,0)==2&&reading(ctx,22,0)==75&&page(ctx,22)[0].contains("Charging")
+    command(["rm","${chip}temp2_input".clone()])
+    command(["rm","${gpu}gpu_busy_percent".clone()])
+    ctx.data=collect_metrics(mut c,21000)
+    assert reading(ctx,2,0)==std.u64.MAX&&reading(ctx,21,0)==std.u64.MAX
+    assert reading(ctx,28,0)==std.u64.MAX&&page(ctx,21).is_empty()
+    put("proc/stat","cpu 160 0 0 660 0 0 0 0 110 0\ncpu0 160 0 0 400")?
+    ctx.data=collect_metrics(mut c,21500)
+    assert reading(ctx,18,0)==100
+    command(["rm","proc/stat".clone()])
+    command(["rm","proc/meminfo".clone()])
+    ctx.data=collect_metrics(mut c,22000)
+    assert reading(ctx,0,0)==reading(ctx,1,0)
+    put("proc/stat","cpu 1000 0 0 5000 0 0 0 0 100 0\ncpu0 1000 0 0 400")?
+    ctx.data=collect_metrics(mut c,23000)
+    assert reading(ctx,0,0)==reading(ctx,18,0)
+    put("proc/self/mounts","overlay / overlay rw 0 0\n/dev/sda /external ext4 rw 0 0\n/dev/fuse /virtual fuse.sshfs rw 0 0\n/dev/loop0 /iso squashfs ro 0 0\n/dev/tmp /tmp tmpfs rw 0 0\nserver:/store /net nfs rw 0 0")?
+    for path in ["virtual","iso","tmp","net"]{
+    put("${path}/stats","1000 10 1 4096")?
+    }
+    put("external/stats","10000 950 500 4096")?
+    put("stats","1000 10 0 4096")?
+    put("proc/pressure/io","some avg10=5.00 avg60=0.00 avg300=0.00 total=0")?
+    put("proc/pressure/memory","some avg10=0.99 avg60=0.00 avg300=0.00 total=0")?
+    put("proc/meminfo","MemTotal: 1000000 kB\nMemAvailable: 49999 kB")?
+    c=Counters{}
+    ctx.data=collect_metrics(mut c,60000)
+    assert reading(ctx,26,0)==5&&page(ctx,20).len()==1&&page(ctx,20)[0]=="/external"
+    assert reading(ctx,10,0)==500&&reading(ctx,9,0)==99&&reading(ctx,27,0)==499
+    put("external/stats","10000 950 499 4096")?
+    ctx.data=collect_metrics(mut c,90000)
+    assert reading(ctx,26,0)==4
+    put("external/stats","10000 1100 1000 4096")?
+    ctx.data=collect_metrics(mut c,120000)
+    assert reading(ctx,26,0)==10
+    put("external/stats","10000 1100 999 4096")?
+    ctx.data=collect_metrics(mut c,150000)
+    assert reading(ctx,26,0)==9
+    put("${chip}temp1_max","65000")?
+    put("${chip}temp1_input","66000")?
+    ctx.data=collect_metrics(mut c,152000)
+    assert reading(ctx,21,0)==1
+    put("${chip}temp1_input","70000")?
+    ctx.data=collect_metrics(mut c,153000)
+    assert reading(ctx,16,0)==66
+    put("${chip}temp1_max","71000")?
+    ctx.data=collect_metrics(mut c,154000)
+    assert reading(ctx,21,0)==0&&reading(ctx,16,0)==70
+    command(["mv",chip.clone(),"retired"])
+    ctx.data=collect_metrics(mut c,156000)
+    assert reading(ctx,16,0)==std.u64.MAX
+    put("${chip}name","k10temp")?
+    put("${chip}temp2_label","Package")?
+    put("${chip}temp2_input","55000")?
+    ctx.data=collect_metrics(mut c,158000)
+    assert reading(ctx,6,0)==55&&reading(ctx,16,0)==std.u64.MAX
+    assert std.text.join(page(ctx,5),"\n").contains("Package")
+    let nvme="sys/class/hwmon/hwmon10/"
+    put("${nvme}name","nvme")?
+    put("${nvme}temp1_input","80000")?
+    put("${nvme}temp1_crit","81000")?
+    ctx.data=collect_metrics(mut c,160000)
+    assert reading(ctx,21,0)==0
+    put("${nvme}temp1_crit","79000")?
+    command(["touch","-d","@110","${nvme}temp1_crit"])
+    ctx.data=collect_metrics(mut c,162000)
+    assert reading(ctx,21,0)==2
+    command(["rm","${nvme}temp1_crit".clone()])
+    ctx.data=collect_metrics(mut c,164000)
+    assert reading(ctx,21,0)==std.u64.MAX
+    std.sys.Stdio.eprintln("Linux metric fixtures passed")
+    put("proc/meminfo","MemTotal: 31457280 kB\nMemAvailable: 19503514 kB\nCached: 6501171 kB")?
+    ctx.data=collect_metrics(mut c,166000)
+    assert reading(ctx,1,0)==38&&reading(ctx,13,0)==6501171
+    assert std.text.join(page(ctx,1),"\n").contains("11.40 GiB")
+    assert std.text.join(page(ctx,1),"\n").contains("6.20 GiB")
+    std.sys.Stdio.eprintln("PASS memory accounting with separate cache")
+    let frequency="sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq"
+    put(frequency,"2000000")?
+    put("proc/cpuinfo","model name : Sample processor")?
+    ctx.data=collect_metrics(mut c,167000)
+    assert page(ctx,0)[0]=="Sample processor"&&reading(ctx,19,0)==2000
+    put(frequency,"2200000")?
+    ctx.data=collect_metrics(mut c,168000)
+    assert page(ctx,0)[0]=="Sample processor"&&reading(ctx,19,0)==2200
+    put("proc/cpuinfo","model name : New processor")?
+    c=Counters{}
+    ctx.data=collect_metrics(mut c,169000)
+    assert page(ctx,0)[0]=="New processor"
+    put("proc/cpuinfo","model name : Dual processor")?
+    put("proc/stat","cpu 1200 0 0 5500\ncpu0 130 0 0 440\ncpu1 90 0 0 320")?
+    ctx.data=collect_metrics(mut c,170000)
+    assert page(ctx,0)[0]=="Dual processor"&&reading(ctx,17,0)==2
+    std.sys.Stdio.eprintln("PASS CPU name, live clocks and topology changes")
+    put("proc/stat","cpu 1300 0 0 5700\ncpu0 140 0 0 450\ncpu2 100 0 0 320")?
+    ctx.data=collect_metrics(mut c,171000)
+    assert reading(ctx,17,0)==2&&reading(ctx,30,1)==2&&reading(ctx,18,1)==std.u64.MAX
+    put("proc/stat","cpu 1400 0 0 5800\ncpu0 140 0 0 490\ncpu2 120 0 0 320")?
+    ctx.data=collect_metrics(mut c,172000)
+    assert reading(ctx,18,1)==100&&reading(ctx,30,1)==2
+    std.sys.Stdio.eprintln("PASS non-contiguous processor identifiers")
+}
+fn production() needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,Kernel} fails {std.sys.IoError}{
+    let ctx=Live{}
+    let c=Counters{}
+    let fd_before=entries("/proc/self/fd").len()
+    let h0="sys/class/hwmon/hwmon0/"
+    put("${h0}name","coretemp")?
+    for i in 1..18{
+    put("${h0}${"temp${i}_input"}","45000")?
+    put("${h0}${"temp${i}_crit"}","90000")?
+    }
+    c=Counters{}
+    ctx.data=collect_metrics(mut c,0)
+    assert page(ctx,5).len()==17
+    put("${h0}temp17_input","96000")?
+    ctx.data=collect_metrics(mut c,2000)
+    assert reading(ctx,21,0)==2
+    command(["mv",h0.clone(),"retired"])
+    put("${h0}name","amdgpu")?
+    put("${h0}device/power/runtime_status","suspended")?
+    put("${h0}temp1_input","67000")?
+    put("${h0}power1_average","")?
+    put("${h0}power1_input","35000000")?
+    let g0="sys/class/drm/card0/device/"
+    put("${g0}vendor","0x1002")?
+    put("${g0}power/runtime_status","suspended")?
+    c=Counters{}
+    ctx.data=collect_metrics(mut c,4000)
+    put("${h0}device/power/runtime_status","active")?
+    put("${g0}power/runtime_status","active")?
+    put("${g0}gpu_busy_percent","75")?
+    ctx.data=collect_metrics(mut c,6000)
+    assert reading(ctx,2,0)==75&&reading(ctx,16,0)==67
+    assert std.text.join(page(ctx,2),"\n").contains("35 W")
+    command(["chmod","0","${g0}gpu_busy_percent".clone()])
+    c=Counters{}
+    ctx.data=collect_metrics(mut c,7000)
+    command(["chmod","644","${g0}gpu_busy_percent".clone()])
+    ctx.data=collect_metrics(mut c,8000)
+    assert reading(ctx,2,0)==75
+    put("sys/block/sda/diskseq","3")?
+    let loops=records(850,false)
+    put("proc/diskstats","${loops}\n8 0 sda 10 0 100 0 10 0 100 0 0 0 0 0 0 0 0 0 0")?
+    c=Counters{}
+    ctx.data=collect_metrics(mut c,10000)
+    put("proc/diskstats","${loops}\n8 0 sda 10 0 102 0 10 0 100 0 0 0 0 0 0 0 0 0 0")?
+    ctx.data=collect_metrics(mut c,11000)
+    assert reading(ctx,23,0)==1024
+    put("proc/stat","cpu 10000 0 0 100000\n${records(512,true)}")?
+    c=Counters{}
+    ctx.data=collect_metrics(mut c,12000)
+    assert reading(ctx,17,0)==512
+    let seq="sys/block/sda/diskseq"
+    command(["chmod","0",seq.clone()])
+    put("proc/diskstats","8 0 sda 10 0 100 0 10 0 100 0 0 0 0 0 0 0 0 0 0")?
+    c=Counters{}
+    ctx.data=collect_metrics(mut c,13000)
+    command(["chmod","644",seq.clone()])
+    ctx.data=collect_metrics(mut c,14000)
+    put("proc/diskstats","8 0 sda 10 0 102 0 10 0 100 0 0 0 0 0 0 0 0 0 0")?
+    ctx.data=collect_metrics(mut c,15000)
+    assert reading(ctx,23,0)==1024
+    remove_tree("sys/class/hwmon")
+    remove_tree("sys/class/drm")
+    let h1="sys/class/hwmon/hwmon1/"
+    put("${h1}name","k10temp")?
+    put("${h1}temp1_input","96000")?
+    let c1="${h1}temp1_crit"
+    put("${h1}temp1_crit","90000")?
+    command(["chmod","0",c1.clone()])
+    c=Counters{}
+    ctx.data=collect_metrics(mut c,20000)
+    assert reading(ctx,21,0)==std.u64.MAX
+    command(["chmod","444",c1.clone()])
+    ctx.data=collect_metrics(mut c,22000)
+    assert reading(ctx,21,0)==2
+    command(["chmod","644",c1.clone()])
+    put("${h1}temp1_crit","120000")?
+    ctx.data=collect_metrics(mut c,24000)
+    assert reading(ctx,21,0)==0
+    put("${h1}temp2_input","102000")?
+    put("${h1}temp2_crit","100000")?
+    ctx.data=collect_metrics(mut c,26000)
+    assert reading(ctx,21,0)==2
+    let h2="sys/class/hwmon/hwmon2/"
+    put("${h1}temp2_input","40000")?
+    ctx.data=collect_metrics(mut c,28000)
+    assert reading(ctx,21,0)==0
+    put("${h2}name","nvme")?
+    put("${h2}temp1_input","95000")?
+    put("${h2}temp1_crit","90000")?
+    command(["touch","-d","@1","sys/class/hwmon"])
+    ctx.data=collect_metrics(mut c,30000)
+    assert reading(ctx,21,0)==2
+    remove_tree("sys/class/hwmon")
+    put("sys/class/hwmon/hwmon0/name","amdgpu")?
+    put("sys/class/hwmon/hwmon0/device/power/runtime_status","active")?
+    put("sys/class/hwmon/hwmon0/temp1_input","60000")?
+    put("sys/class/hwmon/hwmon1/name","amdgpu")?
+    put("sys/class/hwmon/hwmon1/device/power/runtime_status","active")?
+    put("sys/class/hwmon/hwmon1/temp1_input","40000")?
+    c=Counters{}
+    ctx.data=collect_metrics(mut c,32000)
+    let first_temp=reading(ctx,16,0)
+    assert (first_temp==60||first_temp==40)
+    let primary=if first_temp==60{"hwmon0"}else{"hwmon1"}
+    let other_temp=if first_temp==60{40u64}else{60}
+    put("sys/class/hwmon/${primary}/device/power/runtime_status","suspended")?
+    ctx.data=collect_metrics(mut c,34000)
+    assert reading(ctx,16,0)==other_temp
+    put("sys/class/drm/card0/device/vendor","0x1002")?
+    put("sys/class/drm/card0/device/gpu_busy_percent","10")?
+    put("sys/class/drm/card1/device/vendor","0x1002")?
+    put("sys/class/drm/card1/device/gpu_busy_percent","75")?
+    c=Counters{}
+    ctx.data=collect_metrics(mut c,36000)
+    let first_gpu=reading(ctx,2,0)
+    assert (first_gpu==10||first_gpu==75)
+    let first_card=if first_gpu==10{"card0"}else{"card1"}
+    let other_gpu:u64=if first_gpu==10{75}else{10}
+    command(["chmod","0","sys/class/drm/${first_card}/device/vendor".clone()])
+    c=Counters{}
+    ctx.data=collect_metrics(mut c,37000)
+    assert reading(ctx,2,0)==other_gpu
+    command(["chmod","444","sys/class/drm/${first_card}/device/vendor".clone()])
+    command(["touch","-d","@1","sys/class/drm"])
+    ctx.data=collect_metrics(mut c,38000)
+    assert reading(ctx,2,0)==first_gpu
+    remove_tree("sys/class/drm/${first_card}")
+    command(["touch","-d","@1","sys/class/drm"])
+    ctx.data=collect_metrics(mut c,39000)
+    assert reading(ctx,2,0)==other_gpu
+    let other_card=if first_card=="card0"{"card1"}else{"card0"}
+    let busy="sys/class/drm/${other_card}/device/gpu_busy_percent"
+    command(["chmod","0",busy.clone()])
+    ctx.data=collect_metrics(mut c,40000)
+    assert reading(ctx,2,0)==std.u64.MAX
+    command(["chmod","644",busy.clone()])
+    ctx.data=collect_metrics(mut c,41000)
+    assert reading(ctx,2,0)==other_gpu
+    let fds_before_churn=entries("/proc/self/fd").len()
+    put("sys/block/sdb/diskseq","9")?
+    put("proc/diskstats","8 16 sdb 10 0 100 0 10 0 100 0 0 0 0 0 0 0 0 0 0")?
+    ctx.data=collect_metrics(mut c,42000)
+    put("proc/diskstats","")?
+    remove_tree("sys/block/sdb")
+    ctx.data=collect_metrics(mut c,43000)
+    assert entries("/proc/self/fd").len()<=fds_before_churn
+    put("sys/block/sda/diskseq","123")?
+    let huge=records(85000,false)
+    put("proc/diskstats","${huge}\n8 0 sda 10 0 100 0 10 0 100 0 0 0 0 0 0 0 0 0 0")?
+    c=Counters{}
+    ctx.data=collect_metrics(mut c,44000)
+    put("proc/diskstats","${huge}\n8 0 sda 10 0 102 0 10 0 100 0 0 0 0 0 0 0 0 0 0")?
+    ctx.data=collect_metrics(mut c,45000)
+    assert reading(ctx,23,0)==1024
+    let freq_p="sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq"
+    put(freq_p,"2200000")?
+    put("proc/stat","cpu 1 2 3 4\ncpu0 1 2 3 4")?
+    put("proc/diskstats","8 0 sda 10 0 10 0 10 0 10 0 0 0 0 0 0 0 0 0 0")?
+    c=Counters{}
+    ctx.data=collect_metrics(mut c,46000)
+    put("proc/diskstats","8 0 sda 10 0 11 0 10 0 11 0 0 0 0 0 0 0 0 0 0")?
+    ctx.data=collect_metrics(mut c,47000)
+    assert reading(ctx,19,0)==2200&&reading(ctx,23,0)==512
+    command(["chmod","0",freq_p.clone()])
+    command(["chmod","0",seq.clone()])
+    put("proc/diskstats","8 0 sda 10 0 12 0 10 0 12 0 0 0 0 0 0 0 0 0 0")?
+    ctx.data=collect_metrics(mut c,48000)
+    assert reading(ctx,19,0)==std.u64.MAX&&reading(ctx,23,0)==std.u64.MAX
+    command(["chmod","644",freq_p.clone()])
+    command(["chmod","644",seq.clone()])
+    put("proc/diskstats","8 0 sda 10 0 13 0 10 0 13 0 0 0 0 0 0 0 0 0 0")?
+    ctx.data=collect_metrics(mut c,49000)
+    assert reading(ctx,19,0)==2200&&reading(ctx,23,0)==std.u64.MAX
+    command(["mv",seq.clone(),"old-seq"])
+    put("sys/block/sda/diskseq","999")?
+    put("proc/diskstats","8 0 sda 10 0 14 0 10 0 14 0 0 0 0 0 0 0 0 0 0")?
+    ctx.data=collect_metrics(mut c,50000)
+    assert reading(ctx,23,0)==std.u64.MAX
+    put("proc/diskstats","8 0 sda 10 0 15 0 10 0 15 0 0 0 0 0 0 0 0 0 0")?
+    ctx.data=collect_metrics(mut c,51000)
+    assert reading(ctx,23,0)==512
+    let mem_p="proc/meminfo"
+    let psi_p="proc/pressure/memory"
+    put(mem_p,"MemTotal: 10000 kB\nMemAvailable: 100 kB\nCached: 10 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB")?
+    put(psi_p,"some avg10=20.00 avg60=0.00 avg300=0.00 total=1234")?
+    c=Counters{}
+    ctx.data=collect_metrics(mut c,52000)
+    assert reading(ctx,1,0)==99&&reading(ctx,9,0)==2000
+    command(["chmod","0",mem_p.clone()])
+    command(["chmod","0",psi_p.clone()])
+    ctx.data=collect_metrics(mut c,53000)
+    assert reading(ctx,1,0)==std.u64.MAX&&reading(ctx,9,0)==std.u64.MAX
+    command(["rm",mem_p.clone()])
+    command(["rm",psi_p.clone()])
+    ctx.data=collect_metrics(mut c,54000)
+    assert reading(ctx,1,0)==std.u64.MAX&&reading(ctx,9,0)==std.u64.MAX
+    put(mem_p,"MemTotal: 10000 kB\nMemAvailable: 8000 kB\nCached: 10 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB")?
+    put(psi_p,"some avg10=0.00 avg60=0.00 avg300=0.00 total=1234")?
+    ctx.data=collect_metrics(mut c,55000)
+    assert reading(ctx,1,0)==20&&reading(ctx,9,0)==0
+    assert entries("/proc/self/fd").len()<=fd_before
+    std.sys.Stdio.eprintln("PASS production metric caches, recovery, scaling and shutdown")
+}

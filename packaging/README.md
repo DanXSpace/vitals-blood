@@ -1,20 +1,18 @@
-# Local Arch builds
+# Local Arch packages
 
-Run these commands from the checkout on Arch Linux as an ordinary user. Use the pinned Blood compiler on PATH. Building the packages also uses base-devel, desktop-file-utils and clang.
+From `tools/`, use Blood 0.0.25 as a normal user on Arch with base-devel, desktop-file-utils and Clang. Commands resolve paths from the repository root.
 
-    make build
-    packaging/test.sh project
-    packaging/release.sh
-    (cd dist && sha256sum --check SHA256SUMS)
-    (cd dist/vitals-blood && makepkg --cleanbuild --nosign)
-    (cd dist/vitals-blood-bin && makepkg --cleanbuild --nosign)
+```text
+blood run -- build
+blood run -- package
+blood run -- release
+blood run -- aur
+```
 
-The first package builds the source locally. The second packages the existing x86-64 binary. Both install the same executable, icon, desktop entry and licence. Use one at a time. The release script fills the checksum placeholder in each recipe from the corresponding archive and generates .SRCINFO. Only the generated recipes beside their archives are runnable. Local packages and archives are unsigned. Nothing is uploaded.
+The package test validates the desktop entry, stages and removes the payload, builds both package types and compares their extracted files. The release command writes checksums, archives and local recipes under `dist/`. The optional AUR command creates reviewable recipes under `dist/aur/`. Neither uploads or installs anything.
 
-For a disposable packaging-only check, run `packaging/test.sh`. This substitutes a small program for the monitor. Both test modes validate the desktop entry, exercise staged installation and removal, build each package and compare its extracted contents with the staging tree. Neither installs anything into the running system. A real clean-machine install and removal remains a release check.
+Arch requires Bash-format PKGBUILD files. The [Blood generator](../tools/arch.blood) writes them alongside their archives. Run `makepkg --cleanbuild --nosign` in each of `dist/vitals-blood/` and `dist/vitals-blood-bin/` to create unsigned Arch packages. The local source build uses Blood on PATH. The AUR source recipe pins the upstream compiler archive by SHA-256. The binary recipe needs no compiler.
 
-For a package-manager lifecycle check run `packaging/lifecycle.sh` with fakeroot, pacman, Python 3 and Sway installed. It copies only the dependency records into temporary package databases, uses the machine's normal local-file policy and exercises two revisions of each package. It launches the installed binary in a private Sway session. This checks the payload and upgrade transaction against the host libraries. Use the clean-root test below for fresh runtime dependency resolution.
+Use `blood run -- lifecycle` for installation, launch, upgrade and removal against disposable pacman databases with fakeroot, jq and Sway. After building both local packages, `blood run -- clean-root` resolves runtime dependencies from the pacman sync database, verifies repository hashes and exercises the desktop entry through GIO in a fresh bubblewrap root. This requires unprivileged user namespaces and curl for cache misses. ARCH_CACHE overrides the local archive cache. PACKAGE_DIR overrides the package directory.
 
-Blood 0.0.25 must already be on PATH for the source recipe. The local recipes consume adjacent release archives. Run `packaging/aur.sh dist` after generating archives. The generated AUR recipes point to the approved DanXSpace/vitals-blood v1.0.0 release. The source recipe pins the upstream Blood 0.0.25 x86-64 compiler archive by SHA-256 and extracts it into the isolated build directory. Its build host needs x86-64-v3. The binary recipe needs no compiler. Both can be checked locally with adjacent archives in a temporary directory and makepkg. Publication and live URL verification remain separate steps.
-
-After building both packages in dist, run `packaging/clean-root.sh` to resolve the runtime packages in an empty Arch database. It needs bubblewrap with unprivileged user namespaces, Sway, Python, curl and a working pacman sync database. It checks package hashes against local repository metadata, uses a disposable root with networking disabled for installation, launches each desktop entry via GIO on a private display before and after a local test upgrade, and checks removal. The upgrade rebuild needs the same host build tools as the source package. Set ARCH_CACHE to a directory containing cached repository archives to avoid downloads. Unrelated FTP and games group IDs may be unmappable inside a single-user namespace.
+For staging alone, use `blood run -- install DIRECTORY` or `blood run -- remove DIRECTORY` with an existing staging directory. Removal checks file contents and preserves modified files.

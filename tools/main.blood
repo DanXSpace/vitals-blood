@@ -1,0 +1,172 @@
+namespace tools
+fn run(dir:str,args:Vec<str>)->str needs {std.sys.Process,std.sys.Stdio}{
+    let cmd=std.sys.command(args[0])
+    for i in 1..args.len(){std.sys.arg(mut cmd,args[i])}
+    std.sys.in_dir(mut cmd,dir)
+    let out=try {std.sys.Process.run(cmd)?}catch{std.sys.Nonzero{output}=>{std.sys.Stdio.eprintln("failed $args in $dir\n${output.stderr}\n${output.stdout}");assert false;return ""},_=>{std.sys.Stdio.eprintln("failed $args");assert false;return ""}}
+    out.stdout.clone()
+}
+fn read(path:str)->str needs {std.sys.Fs}{
+    std.sys.Fs.read_text(path) ?? {assert false;""}
+}
+fn patch(path:str,from:str,to:str) needs {std.sys.Fs} fails {std.sys.IoError}{
+    let s=read(path)
+    assert s.contains(from)
+    std.sys.write_text(path,s.replace(from,to))?
+}
+fn probe(dir:str) needs {std.sys.Process,std.sys.Stdio}{
+    let _=run(dir,["blood","build","--release","--opt","z","-o","probe"])
+}
+fn prepare(dir:str) needs {std.sys.Process,std.sys.Stdio}{
+    let _=run(".",["cp","-r","src",dir.clone()])
+}
+fn ui(dir:str) needs {std.sys.Process,std.sys.Stdio,std.sys.Fs} fails {std.sys.IoError}{
+    prepare(dir)
+    let _=run(".",["cp","tests/fixture.blood","tests/pressure/guest.csv",dir.clone()])
+    let main=read("$dir/main.blood")
+    std.sys.write_text("$dir/main.blood",main.split("fn session(")[0])?
+    patch("$dir/interaction.blood","perform(ctx.tasks","fake_action(ctx.tasks")?
+    for n in 0..2{patch("$dir/interaction.blood","typing(ctx,$n)","()")?}
+    let s=read("$dir/sampler.blood")
+    let before=s.split("fn recent(")[0].clone()
+    let after=s.split("fn worker(")[1].clone()
+    std.sys.write_text("$dir/sampler.blood","${before}fn recent(ctx:Live,k:u64,seconds:u64)->u64{seconds%101}\nfn worker($after")?
+    probe(dir)
+    workflows(dir)?
+    replay(dir)
+}
+fn replay(dir:str) needs {std.sys.Process,std.sys.Stdio,std.sys.Fs}{
+    let rows=read("$dir/guest.csv").lines()
+    let frames=simulate(dir,std.text.join(Vec.filled<str>(310,"2"),","),1040,720,["PRESSURE=recorded"])
+    let changes=Vec.new<str>()
+    let last="start"
+    for i in 0..311{
+        let f=frames[i]
+        let level=if f.contains("Critical ·"){"Critical"}else if f.contains("Warning ·"){"Warning"}else{""}
+        let subject=""
+        for line in f.lines(){
+            for item in ["Memory stalls","I/O stalls","CPU "]{
+                if line.starts_with(item)&&line.contains("≥"){subject=item.clone()}
+            }
+        }
+        assert level.is_empty()==subject.is_empty()
+        let state="$level$subject"
+        if state!=last{changes.push("${rows[i+1].split(",")[0]}$state");last=move state}
+    }
+    assert std.text.join(changes,",")=="quiet,memoryCriticalMemory stalls,recover1WarningMemory stalls,recover1,ioWarningI/O stalls,recover2,cpuWarningCPU ,recover3"
+}
+fn execute(a:Vec<str>) needs {OS,std.sys.Env,std.sys.Process,std.sys.Stdio,std.sys.Fs} fails {std.sys.IoError}{
+    if a.len()>0&&a[0]=="guest"{guest()?;return}
+    if a.len()>0&&a[0]=="gio"{let _=run(".",["gio","launch","/usr/share/applications/vitals-blood.desktop"]);pause(10000);return}
+    if std.sys.Fs.exists("main.blood")?&&std.sys.Fs.exists("../src/package.blood")?{assert OS.cd(z(".."))==0}
+    if a.is_empty()||a[0]=="help"{
+        std.sys.Stdio.eprintln("Commands: build check clean test smoke privacy idle endurance churn validate native present reference hardware pressure record package release lifecycle clean-root aur install remove")
+        return
+    }
+    assert std.sys.Fs.exists("src/package.blood")?&&std.sys.Fs.exists("tools/package.blood")?
+    // Keep a parent outside the test process so an assertion cannot leave
+    // a staged filesystem, private libraries or a disposable package root.
+    let path=if a[0]=="present"{
+        std.sys.Fs.make_dir_all("build")?
+        run(".",["mktemp","-d","build/probe.XXXXXXXX"])
+    }else{run(".",["mktemp","-d"])}
+    let tmp=run(".",["realpath",path.trim().clone()]).trim().clone()
+    assert tmp.starts_with("/")&&tmp.len()>5
+    let child=OS.fork_child()
+    assert child>=0
+    if child==0{
+        assert OS.control(1,9,0,0,0)==0&&OS.parent()!=1
+        task(a,tmp)?
+        return
+    }
+    let status:Vec<i32> = [0]
+    let done=OS.wait(child,mut status,0)
+    if std.sys.Fs.exists("$tmp/image")?{let _=run(".",["chmod","-R","u+rwX","$tmp/image"])}
+    let _=run(".",["rm","-rf","--",tmp.clone()])
+    if done!=child||status[0]!=0{OS.exit(1)}
+}
+fn task(a:Vec<str>,tmp:str) needs {OS,std.sys.Env,std.sys.Process,std.sys.Stdio,std.sys.Fs} fails {std.sys.IoError}{
+    if a[0]=="native"{native(tmp,a)?;return}
+    if a[0]=="reference"{desktop(tmp,"reference",run(".",["realpath",a[1].clone()]).trim().clone(),if a.len()>2{num(a[2])}else{20u64},1)?;return}
+    if a[0]=="validate"{validate(a);return}
+    if a[0]=="present"{present(tmp)?;return}
+    if a[0]=="build"{std.sys.Fs.make_dir_all("build")?;let _=run("src",["env","BLOOD_CPU=generic","blood","build","--release","--opt","3","-o","../build/vitals-blood"]);let _=run(".",["strip","build/vitals-blood"]);return}
+    if a[0]=="check"{let _=run("src",["blood","check"]);return}
+    if a[0]=="clean"{let _=run(".",["rm","-f","build/vitals-blood"]);return}
+    if a[0]=="clean-root"{clean_root(tmp)?;return}
+    if a[0]=="lifecycle"{lifecycle(tmp)?;return}
+    if a[0]=="aur"{aur(if a.len()>1{a[1].clone()}else{"dist"})?;return}
+    if a[0]=="record"{record(if a.len()>1{num(a[1])}else{90u64})?;return}
+    if a[0]=="hardware"||a[0]=="pressure"{vm(tmp,a[0]=="pressure")?;return}
+    if a[0]=="release"{release(tmp,if a.len()>1{a[1].clone()}else{"dist"})?;return}
+    if a[0]=="package"{packages(tmp)?;return}
+    if a[0]=="install"||a[0]=="remove"{stage(a[1],a[0]=="remove");return}
+    if a[0]=="smoke"{desktop("$tmp/layout","layout","build/vitals-blood",4,1)?;desktop("$tmp/live","endurance","build/vitals-blood",5,1)?;return}
+    if a[0]=="churn"||a[0]=="idle"||a[0]=="endurance"||a[0]=="privacy"{
+        let exe=if a.len()>3{a[3].clone()}else{"build/vitals-blood"}
+        let seconds=if a.len()>1{num(a[1])}else if a[0]=="endurance"{28800u64}else if a[0]=="idle"{20u64}else{8u64}
+        let samples=if a.len()>2{num(a[2])}else{3u64}
+        assert seconds>0&&samples>0
+        desktop(tmp,a[0],exe,seconds,samples)?
+        return
+    }
+    if a[0]!="test"{std.sys.Stdio.eprintln("Unknown command. Run blood run -- help from tools.");OS.exit(2)}
+    std.sys.Stdio.eprintln(run("src",["blood","test"]))
+    processes("$tmp/processes")?
+    ui("$tmp/ui")?
+    metrics("$tmp/metrics")?
+    quiet("$tmp/quiet")?
+}
+pub fn main() fails {std.sys.IoError}{
+    provide {std.sys.Host,OS}{execute(std.os.args())?}
+}
+
+fn metrics(dir:str) needs {std.sys.Process,std.sys.Stdio,std.sys.Fs} fails {std.sys.IoError}{
+    prepare(dir)
+    let _=run(".",["cp","tests/metrics_driver.blood","$dir/main.blood"])
+    for name in ["proc","sys"]{patch("$dir/metrics.blood","\"/$name/","\"./$name/")?}
+    patch("$dir/metrics.blood","if Kernel.capacity(terminated(path),mut buf)!=0{continue}",
+        "let fields=words(file(\".$$path/stats\").trim())\nif fields.len()!=4{continue}\nbuf[2]=number(fields[0]);buf[3]=number(fields[1]);buf[4]=number(fields[2]);buf[1]=number(fields[3])")?
+    probe(dir)
+    for mode in ["basic","production"]{
+        std.sys.Fs.make_dir_all("$dir/$mode")?
+        std.sys.write_text("$dir/$mode/.fixture","")?
+        let _=run("$dir/$mode",["../probe",mode.clone()])
+        std.sys.Stdio.eprintln("PASS $mode metrics")
+    }
+}
+fn processes(dir:str) needs {std.sys.Process,std.sys.Stdio,std.sys.Fs} fails {std.sys.IoError}{
+    prepare(dir)
+    let _=run(".",["cp","tests/process_driver.blood","$dir/main.blood"])
+    patch("$dir/package.blood","\"dlsym\"","\"dlsym\",\"fork\",\"waitpid\",\"kill\",\"prctl\",\"_exit\",\"socketpair\",\"bind\",\"listen\",\"accept\"")?
+    patch("$dir/processes.blood","Desktop.clipboard(data)","data.len()>1")?
+    patch("$dir/processes.blood","Desktop.url(url)","url.len()>8")?
+    probe(dir)
+    for mode in ["64","4096","ipc"]{
+        let limit=if mode=="ipc"{"4096"}else{mode.clone()}
+        let task=if mode=="ipc"{"ipc"}else{"actions"}
+        let _=run(dir,["timeout","30","env","XDG_RUNTIME_DIR=.","HYPRLAND_INSTANCE_SIGNATURE=test","prlimit","--nofile=$limit:$limit","./probe",task.clone()])
+        std.sys.Stdio.eprintln("PASS process tests $mode")
+    }
+}
+fn quiet(dir:str) needs {std.sys.Process,std.sys.Fs,std.sys.Stdio} fails {std.sys.IoError}{
+    prepare(dir)
+    let s="namespace vitals\ntest \"quiet pressure\"{\n"
+    let count:u64=0
+    for line in read("docs/results/revision2/desktop.csv").lines(){
+        if line.starts_with("elapsed")||line.is_empty(){continue}
+        let r=line.split(",")
+        let free=num(r[5])
+        for k in 0..3{
+            let a=num(r[if k==0{1u64}else{k+2}])
+            let b=num(r[k+2])
+            s.push("assert severity($k,$a,$b,$free)==0\n")
+            count+=1
+        }
+    }
+    assert count==270
+    s.push("}\n")
+    std.sys.write_text("$dir/quiet_tests.blood",s)?
+    let _=run(dir,["blood","test"])
+    std.sys.Stdio.eprintln("PASS $count quiet thresholds")
+}

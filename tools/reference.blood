@@ -1,0 +1,62 @@
+namespace tools
+fn group_stats(pid:i32)->(u64,u64,Vec<str>) needs {OS,std.sys.Fs} fails {std.sys.IoError}{
+    let cpu:u64=0;let rss:u64=0
+    let names=Vec.new<str>()
+    for proc in std.sys.Fs.list("/proc")?{
+        let id=std.num.parse_i64(proc.name) ?? 0
+        if id<=0||OS.group(id.to_i32())!=pid{continue}
+        let name=(std.sys.Fs.read_text("/proc/$id/comm") ?? "").trim().clone()
+        if name!="btop"&&name!="vitals-blood"&&!name.starts_with("missioncenter"){continue}
+        for t in std.sys.Fs.list("/proc/$id/task")?{
+            let data=std.sys.Fs.read_text("/proc/$id/task/${t.name}/schedstat") ?? ""
+            if !data.is_empty(){cpu+=num(data.split(" ")[0])}
+        }
+        rss+=field("/proc/$id/smaps_rollup","Rss");names.push(name.clone())
+    }
+    (cpu,rss,names)
+}
+fn drain(fd:i32,seconds:u64) needs {OS}{
+    let buf=Vec.filled<u8>(65536,0)
+    let end=ns()+seconds*1000000000
+    while ns()<end{
+        while OS.take(fd,mut buf,65536)>0{}
+        pause(20)
+    }
+}
+fn reference(d:Display,usr:str,seconds:u64) needs {OS,std.sys.Fs,std.sys.Process,std.sys.Stdio} fails {std.sys.IoError}{
+    let schema="$usr/share/glib-2.0/schemas"
+    let _=run(".",["glib-compile-schemas",schema.clone()])
+    let env=plus(d.env,["HOME=${d.dir}","XDG_CACHE_HOME=${d.dir}","GSK_RENDERER=cairo","GSETTINGS_BACKEND=memory","GSETTINGS_SCHEMA_DIR=$schema","TERM=xterm-256color","NO_AT_BRIDGE=1"])
+    let mc:Vec<str> = ["bwrap","--ro-bind","/","/","--dev","/dev","--tmpfs","/tmp","--bind",d.dir.clone(),d.dir.clone(),"--unshare-net","--tmpfs","/usr/share","--setenv","PATH","$usr/bin:/usr/bin"]
+    for path in run(".",["find","/usr/share","-mindepth","1","-maxdepth","1","-type","d"]).lines(){
+        if !path.is_empty()&&path!="/usr/share/missioncenter"{mc=plus(mc,["--ro-bind",path.clone(),path.clone()])}
+    }
+    mc=plus(mc,["--ro-bind","$usr/share/missioncenter","/usr/share/missioncenter","dbus-run-session","--","missioncenter"])
+    for label in ["missioncenter","vitals-blood","btop"]{
+        let cmd=if label=="missioncenter"{plus(env,mc)}else if label=="btop"{plus(env,["setpriv","--no-new-privs","btop"])}else{plus(env,["build/vitals-blood"])}
+        let master:Vec<i32> = [0]
+        let dims:Vec<u16> = [38,125,0,0]
+        let pid=OS.pty(mut master,0,0,dims)
+        assert pid>=0
+        if pid==0{
+            let argv=Vec.new<u64>()
+            for a in cmd{argv.push(OS.copy(z(a)))}
+            argv.push(0)
+            let _=OS.exec(z(cmd[0]),argv)
+            OS.exit(127)
+            return
+        }
+        defer {let _=OS.kill(0-pid,15);let _=OS.close(master[0]);finish(pid,true)}
+        assert OS.flags(master[0],4,2048)==0
+        drain(master[0],3)
+        if label!="btop"{assert send(d,["-t","get_tree"]).contains(if label=="missioncenter"{"MissionCenter"}else{"vitals-blood"})}
+        let (cpu,rss,names)=group_stats(pid)?
+        let start=ns()
+        drain(master[0],seconds)
+        let (end,mem,after)=group_stats(pid)?
+        let dt=ns()-start
+        assert end>cpu&&!names.is_empty()&&!after.is_empty()
+        let pct=100.0*(end-cpu).to_f64()/dt.to_f64()
+        std.sys.Stdio.write_out("{\"label\":\"$label\",\"elapsed\":${dt.to_f64()/1000000000.0},\"threads_cpu_pct\":$pct,\"rss_kib\":[$rss,$mem],\"processes\":[${std.json.encode(names)},${std.json.encode(after)}]}\n")?
+    }
+}

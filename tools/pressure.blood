@@ -1,0 +1,29 @@
+namespace tools
+fn record(seconds:u64) needs {OS,std.sys.Fs,std.sys.Stdio} fails {std.sys.IoError}{
+    let start=ns()
+    let old:u64=0;let rest:u64=0
+    std.sys.Stdio.write_out("elapsed_ms,cpu_pct,cpu_psi_bp,memory_psi_bp,io_psi_bp,available_bp\n")?
+    for tick in 0..=seconds{
+        let elapsed=(ns()-start)/1000000
+        if elapsed<tick*1000{pause(tick*1000-elapsed)}
+        let fields=words(read("/proc/stat").lines()[0])
+        let total:u64=0
+        for i in 1..9{total+=num(fields[i])}
+        let idle=num(fields[4])+num(fields[5])
+        if tick>0{
+            assert total>old&&idle>=rest
+            let dt=total-old
+            let cpu=100-(100*(idle-rest)+dt/2)/dt
+            let available=10000*field("/proc/meminfo","MemAvailable")/field("/proc/meminfo","MemTotal")
+            let row="${(ns()-start)/1000000},$cpu"
+            for key in ["cpu","memory","io"]{
+                let pair=words(read("/proc/pressure/$key").lines()[0])
+                assert pair[0]=="some"&&pair[1].starts_with("avg10=")
+                let psi=num(pair[1].replace("avg10=","").replace(".",""))
+                row.push(",$psi")
+            }
+            std.sys.Stdio.write_out("$row,$available\n")?
+        }
+        old=total;rest=idle
+    }
+}

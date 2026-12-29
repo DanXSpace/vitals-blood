@@ -57,8 +57,8 @@ fn exercise() needs {Sys,std.sys.Fs} fails {std.sys.IoError}{
     assert child>=0
     if child==0{
         assert Sys.setgid(1000)==0&&Sys.setuid(1000)==0
-        let args:Vec<u64> = [Sys.copy(c"bash"),Sys.copy(c"/exercise"),0]
-        let _=Sys.exec(c"/usr/bin/bash",args)
+        let args:Vec<u64> = [Sys.copy(c"exercise"),Sys.copy(c"guest"),0]
+        let _=Sys.exec(c"/exercise",args)
         Sys.exit_child(1)
         return
     }

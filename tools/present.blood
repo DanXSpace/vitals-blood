@@ -1,0 +1,51 @@
+namespace tools
+fn instrument(dir:str) needs {std.sys.Fs,std.sys.Process,std.sys.Stdio} fails {std.sys.IoError}{
+    prepare(dir)
+    let _=run(".",["cp","tests/presentation.blood",dir.clone()])
+    patch("$dir/wayland.blood","extern service Wayland {","extern service Wayland {\n    fn store(addr:u64,@ptr data:[u64],n:u64)->u64=\"memcpy\"\n    fn store_name(addr:u64,@ptr data:[u8],n:u64)->u64=\"memcpy\"\n    @c_symbol(\"vitals_feedback\")\n    fn feedback()->std.ffi.CFn<fn(u64,u64,u32,u64,u64)->i32>")?
+    patch("$dir/wayland.blood","struct Screen {","struct Screen {probe:Probe,")?
+    patch("$dir/wayland.blood","    Wayland.set(buffer,buffer)","    mark(mut screen.probe,surface,addr,width,height)\n    Wayland.set(buffer,buffer)")?
+    patch("$dir/main.blood","let e=wait_event(mut ctx,screen,ready,delay)","let probe=std.mem.replace(mut screen.probe,Probe{source:0,start:0,feedback:0})\n        let e=next_input(mut probe,mut ctx,screen,ready)\n        screen.probe=move probe")?
+    patch("$dir/main.blood","let screen=Screen{display","let probe=setup(display)\n    if probe.source==0{return 77}\n    let screen=Screen{probe:move probe,display")?
+    patch("$dir/main.blood","needs {std.tasks.Tasks,","needs {std.sys.Stdio,std.tasks.Tasks,")?
+    patch("$dir/main.blood","    0\n}\npub fn main","    report(screen.probe)\n}\npub fn main")?
+}
+fn present(tmp:str) needs {OS,std.sys.Process,std.sys.Env,std.sys.Stdio,std.sys.Fs} fails {std.sys.IoError}{
+    let dir="$tmp/app"
+    instrument(dir)?
+    let _=run(dir,["env","BLOOD_CPU=generic","blood","build","--release","--opt","3","-o","probe"])
+    if (std.os.env("PRESENT_BUILD_ONLY") ?? "")=="1"{return}
+    let cold=(std.os.env("PRESENT_COLD") ?? "")=="1"
+    let pairs=num(std.os.env("PRESENT_PAIRS") ?? "0")
+    let files:Vec<str> = ["$dir/probe"]
+    let cmd=files.clone()
+    if cold{
+        let root="$tmp/private"
+        std.sys.Fs.make_dir_all(root)?
+        for line in run(dir,["ldd","probe"]).lines(){
+            for path in words(line){
+                if path.starts_with("/"){let _=run(".",["cp","-L",path.clone(),root.clone()])}
+            }
+        }
+        for e in std.sys.Fs.list(root)?{files.push("$root/${e.name}")}
+        cmd=["$root/ld-linux-x86-64.so.2","--library-path",root.clone(),"$dir/probe"]
+    }
+    for i in 0..std.num.max(1u64,pairs*2){
+        for f in files{
+            if i%2==0{
+                let fd=OS.open(z(f),0,0)
+                assert fd>=0&&OS.sync(fd)==0&&OS.evict(fd,0,0,4)==0
+                let _=OS.close(fd)
+            }else{let _=std.sys.Fs.read(f)?}
+        }
+        if cold{
+            pause(100)
+            let pages:u64=0
+            for count in run(".",plus(["fincore","-n","-o","PAGES"],files)).lines(){if !count.trim().is_empty(){pages+=num(count)}}
+            assert (i%2==0)==(pages==0)
+        }
+        let pid=launch(plus(["env","HOST_MEASURE_START_NS=${ns()}"],cmd),"")
+        if !(std.os.env("PRESENT_RESIZE") ?? "").is_empty(){resize(tmp,pid)?}
+        finish(pid,false)
+    }
+}

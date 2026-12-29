@@ -1,5 +1,5 @@
 namespace vitals
-// Linked only in the instrumented benchmark. wayland-scanner supplies protocol metadata.
+// Linked only in the instrumented benchmark. Bind version 1 of presentation-time.
 struct Presented {proxy:u64,hash:u64,width:u64,timed:bool}
 struct Probe {start:u64,source:u64,feedback:u64,pacer:u64=0,events:u64=0,frames:Vec<Presented> = []}
 @c_fn("vitals_feedback")
@@ -26,11 +26,33 @@ pub fn received(marker:u64,proxy:u64,op:u32,_msg:u64,args:u64)->i32{
     0
 }
 fn setup(display:u64)->Probe needs {Wayland,Kernel,std.sys.Env}{
-    let lib=Wayland.load(terminated(std.os.env("PROTOCOL_LIB") ?? ""),2)
-    assert lib!=0
-    let source_type=Wayland.symbol(lib,c"wp_presentation_interface")
-    let feedback=Wayland.symbol(lib,c"wp_presentation_feedback_interface")
-    assert source_type!=0&&feedback!=0
+    // libwayland retains interface pointers for the lifetime of the display.
+    // Pack wl_message and wl_interface layouts in one process-lifetime page.
+    let base=Wayland.map(0,4096,3,34,-1,0)
+    assert base!=std.u64.MAX
+    let source_type=base
+    let feedback=base+40
+    let types=base+80
+    let requests=base+160
+    let clock_event=base+208
+    let events=base+232
+    let names=Vec.new<u64>()
+    let cursor=base+320
+    for name in ["wp_presentation","wp_presentation_feedback","destroy","","feedback","on","clock_id","u","sync_output","o","presented","uuuuuuu","discarded"]{
+        names.push(cursor)
+        let _=Wayland.store_name(cursor,terminated(name),name.len()+1)
+        cursor+=name.len()+1
+    }
+    // On little-endian x86-64 the version and method count share one word.
+    let table:Vec<u64> = [
+        names[0],8589934593,requests,1,clock_event,
+        names[1],1,0,3,events,
+        0,0,0,0,0,0,0,Wayland.symbol(0,c"wl_surface_interface"),feedback,Wayland.symbol(0,c"wl_output_interface"),
+        names[2],names[3],types,names[4],names[5],types+56,
+        names[6],names[7],types,
+        names[8],names[9],types+72,names[10],names[11],types,names[12],names[3],types
+    ]
+    let _=Wayland.store(base,table,table.len()*8)
     let p=request(display,1,Wayland.symbol(0,c"wl_registry_interface"),0,[0])
     assert p!=0&&Wayland.listen(p,Wayland.feedback(),source_type,0)==0
     assert Wayland.roundtrip(display)>=0

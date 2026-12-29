@@ -1,0 +1,96 @@
+namespace tools
+fn hypr(tmp:str,topic:str,filter:str)->str needs {std.sys.Process,std.sys.Stdio,std.sys.Fs} fails {std.sys.IoError}{
+    std.sys.write_text("$tmp/response",run(".",["timeout","3","hyprctl","-j",topic.clone()]))?
+    run(".",["jq","-r",filter.clone(),"$tmp/response"]).trim().clone()
+}
+fn tile(tmp:str,pid:i32)->Vec<str> needs {OS,std.sys.Process,std.sys.Stdio,std.sys.Fs} fails {std.sys.IoError}{
+    for attempt in 0..60{
+        let s=hypr(tmp,"clients",".[]|select(.pid==$pid and .mapped and (.address|test(\"^0x[0-9a-fA-F]+$$\")))|[.address,.workspace.id,.floating,.pinned,.xwayland,.size[]]|@tsv")?
+        if !s.is_empty(){let v=words(s);assert v.len()==7;return v}
+        pause(10)
+    }
+    assert false
+    []
+}
+fn dispatch(tmp:str,pid:i32,addr:str,op:str,extra:str) needs {OS,std.sys.Process,std.sys.Stdio,std.sys.Fs} fails {std.sys.IoError}{
+    assert tile(tmp,pid)?[0]==addr
+    assert run(".",["hyprctl","dispatch","hl.dsp.window.$op({ window = \"address:$addr\"$extra })"]).trim()=="ok"
+}
+fn resize(tmp:str,pid:i32) needs {OS,std.sys.Process,std.sys.Stdio,std.sys.Fs,std.sys.Env} fails {std.sys.IoError}{
+    let t=tile(tmp,pid)?
+    let addr=t[0]
+    if t[2]=="false"{dispatch(tmp,pid,addr,"float",", action = \"on\"")?}
+    let dir=std.os.env("XDG_RUNTIME_DIR") ?? ""
+    let sig=std.os.env("HYPRLAND_INSTANCE_SIGNATURE") ?? ""
+    let start=ns()
+    while ns()-start<3500000000{
+        let v=(ns()-start)%1000000000
+        let x=800+480*(if v>=500000000{v-500000000}else{500000000-v})/1000000000
+        let cmd="dispatch hl.dsp.window.resize({ window = \"address:$addr\", x = $x, y = 720, relative = false })"
+        let fd=unix_socket("$dir/hypr/$sig/.socket.sock")
+        assert fd>=0
+        let data=Vec.filled<u8>(256,0)
+        let n=OS.send(fd,cmd,cmd.len(),16384)
+        let response=OS.recv(fd,mut data,256,0)
+        let _=OS.close(fd)
+        if n<=0||response<2||data[0]!=111||data[1]!=107{break}
+        let _=OS.sleep(2500)
+    }
+}
+fn native_phase(tmp:str,pid:i32,addr:str,workspace:str,visible:bool,seconds:u64,step:u64)->bool needs {OS,std.sys.Process,std.sys.Fs,std.sys.Stdio} fails {std.sys.IoError}{
+    pause(3000)
+    let first=observe(pid)?
+    let peak=first.rss
+    let size=""
+    let elapsed:u64=0
+    loop{
+        let cur=observe(pid)?
+        let v=tile(tmp,pid)?
+        assert v[0]==addr&&v[1]==workspace&&v[2]=="false"&&v[3]=="false"&&v[4]=="false"
+        let current="${v[5]}x${v[6]}"
+        if size.is_empty(){size=current.clone()}
+        assert current==size&&cur.tids==first.tids
+        let shown=hypr(tmp,"monitors","any(.[]; .activeWorkspace.id==${num(workspace)} and ((.specialWorkspace.id // 0)==0))")?
+        assert shown=="$visible"
+        peak=std.num.max(cur.rss,peak)
+        std.sys.Stdio.write_out("{\"visible\":$visible,\"size\":\"$size\",\"cpu_ns\":${cur.cpu},\"t_ns\":${cur.at},\"rss_kib\":${cur.rss},\"high_water_kib\":${cur.peak},\"write_bytes\":${cur.writes}}\n")?
+        if elapsed>=seconds{
+            let pct=100.0*(cur.cpu-first.cpu).to_f64()/(cur.at-first.at).to_f64()
+            std.sys.Stdio.write_out("{\"visible\":$visible,\"cpu_pct\":$pct,\"peak_sampled_rss_kib\":$peak}\n")?
+            return pct>0.0&&pct<(if visible{0.5}else{0.1})&&peak<25600&&cur.peak<25600&&cur.writes==0
+        }
+        elapsed=std.num.min(seconds,elapsed+step)
+        let spent=(ns()-first.at)/1000000
+        if spent<elapsed*1000{pause(elapsed*1000-spent)}
+    }
+}
+fn native(tmp:str,a:Vec<str>) needs {OS,std.sys.Process,std.sys.Fs,std.sys.Stdio} fails {std.sys.IoError}{
+    let exe=if a.len()>5{a[5].clone()}else{"build/vitals-blood"}
+    let seconds=if a.len()>1{num(a[1])}else{15u64}
+    let hidden=if a.len()>2{num(a[2])}else{12u64}
+    let runs=if a.len()>3{num(a[3])}else{1u64}
+    let step=if a.len()>4{num(a[4])}else{2u64}
+    assert step>0&&runs>0&&seconds>0&&hidden>0
+    let digest=run(".",["sha256sum",exe.clone()])
+    let ok=num(run(".",["stat","-c","%s",exe.clone()]))<5242880
+    std.sys.Stdio.eprintln(digest)
+    for n in 0..runs{
+        assert run(".",["sha256sum",exe.clone()])==digest
+        let start=ns()
+        let pid=launch([exe.clone()],"/dev/null")
+        let window=tile(tmp,pid)?
+        let addr=window[0]
+        std.sys.Stdio.write_out("{\"run\":${n+1},\"map_ms\":${(ns()-start)/1000000}}\n")?
+        let active=native_phase(tmp,pid,addr,window[1],true,seconds,step)?
+        let used=hypr(tmp,"workspaces",".[].id")?.lines()
+        let dest=""
+        for id in 50..150{if !used.contains("$id"){dest="$id";break}}
+        assert !dest.is_empty()
+        dispatch(tmp,pid,addr,"move",", workspace = \"$dest\", follow = false")?
+        let quiet=native_phase(tmp,pid,addr,dest,false,hidden,step)?
+        dispatch(tmp,pid,addr,"close","")?
+        finish(pid,false)
+        ok=ok&&active&&quiet
+    }
+    if !ok{std.sys.Stdio.eprintln("Native performance limits exceeded. Check CPU, RSS, high-water memory, writes and binary size above.");OS.exit(1)}
+}

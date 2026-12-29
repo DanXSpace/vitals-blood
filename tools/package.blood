@@ -1,0 +1,6 @@
+Package {
+    name:"tools"
+    entry:"tools.main"
+    toolchain:"0.0.25"
+    ffi:.Some{value:Ffi{symbols:["posix_fadvise","fsync","forkpty","getpgid","fcntl","read","getpid","chdir","socket","connect","send","recv","readlink","fork","getppid","kill","execvp","strdup","waitpid","_exit","prctl","usleep","clock_gettime","open","dup2","close"]}}
+}

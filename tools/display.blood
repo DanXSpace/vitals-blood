@@ -1,0 +1,87 @@
+namespace tools
+struct Display {env:Vec<str>,socket:str,dir:str}
+fn send(d:Display,args:Vec<str>)->str needs {std.sys.Process,std.sys.Stdio}{
+    run(".",plus(["timeout","5","swaymsg","-s",d.socket.clone(),"-r"],args))
+}
+fn change(d:Display,cmd:str) needs {std.sys.Process,std.sys.Stdio}{
+    assert send(d,[cmd.clone()]).replace(" ","").contains("\"success\":true")
+}
+fn query(d:Display,kind:str,filter:str)->str needs {std.sys.Process,std.sys.Stdio,std.sys.Fs} fails {std.sys.IoError}{
+    std.sys.write_text("${d.dir}/tree",send(d,["-t",kind.clone()]))?
+    run(".",["jq","-r",filter.clone(),"${d.dir}/tree"]).trim().clone()
+}
+fn layout(d:Display) needs {OS,std.sys.Process,std.sys.Stdio,std.sys.Fs} fails {std.sys.IoError}{
+    for step in ["dark","light","fractional","hidpi"]{
+        if step=="light"{std.sys.write_text("${d.dir}/omarchy/current/theme/colors.toml","background = \"#fafafa\"\nforeground = \"#222222\"\nblue = \"#002277\"\n")?}
+        if step=="fractional"{change(d,"output * mode 800x600");change(d,"output * scale 1.25")}
+        if step=="hidpi"{change(d,"output * mode 1440x1080");change(d,"output * scale 2")}
+        pause(850)
+        let target="build/$step.png"
+        let _=run(".",plus(d.env,["grim",target.clone()]))
+        let fields=words(run(".",["magick",target.clone(),"-format","%[hex:p{3,3}] %k","info:"]))
+        assert fields[0].starts_with(if step=="dark"{"161A20"}else{"FAFAFA"})&&num(fields[1])>60
+        if step=="fractional"{
+            for rect in ["50x35+22+151","105x33+400+95"]{
+                assert num(run(".",["magick",target.clone(),"-crop",rect.clone(),"-colorspace","sRGB","-grayscale","Average","-format","%[fx:round(minima*765)]","info:"]))<400
+            }
+        }
+        std.sys.Stdio.eprintln("PASS $step")
+    }
+}
+fn trace(path:str) needs {std.sys.Fs}{
+    let log=read(path)
+    assert log.contains("execve(")
+    for line in log.lines(){
+        for op in ["socket(AF_INET","AF_INET","creat(","rename(","unlink(","truncate("]{assert !line.contains(op)}
+        if line.contains("openat("){
+            for flag in ["O_WRONLY","O_RDWR","O_CREAT","O_TRUNC"]{assert !line.contains(flag)}
+        }
+        for op in ["write(","writev(","pwrite64("]{
+            if line.contains(op)&&line.contains("</"){assert line.contains("</memfd:")||line.contains("</dev/null>")}
+        }
+    }
+}
+fn desktop(dir:str,mode:str,exe:str,seconds:u64,samples:u64) needs {OS,std.sys.Process,std.sys.Stdio,std.sys.Fs} fails {std.sys.IoError}{
+    let size=if mode=="idle"{"1261x1390"}else{"1024x720"}
+    std.sys.Fs.make_dir_all(dir)?
+    std.sys.write_text("$dir/config","xwayland disable\nswaybg_command -\ndefault_border none\noutput * mode $size\n")?
+    let env:Vec<str> = ["env","-u","DISPLAY","-u","WAYLAND_DISPLAY","-u","SWAYSOCK","-u","DBUS_SESSION_BUS_ADDRESS","-u","HYPRLAND_INSTANCE_SIGNATURE","XDG_RUNTIME_DIR=$dir","XDG_CONFIG_HOME=$dir","XDG_STATE_HOME=$dir","WLR_BACKENDS=headless","WLR_LIBINPUT_NO_DEVICES=1","WLR_RENDERER=pixman","XDG_CURRENT_DESKTOP=sway"]
+    let server=launch(plus(env,["setpriv","--no-new-privs","sway","--unsupported-gpu","-c","$dir/config"]),"/dev/null")
+    defer finish(server,true)
+    let sock="";let display=""
+    for i in 0..100{
+        for entry in std.sys.Fs.list(dir)?{
+            let name=entry.name
+            if name.starts_with("sway-ipc.")&&name.ends_with(".sock"){sock="$dir/$name"}
+            if name.starts_with("wayland-")&&!name.ends_with(".lock"){display="$dir/$name"}
+        }
+        if !sock.is_empty()&&!display.is_empty(){break}
+        pause(50)
+    }
+    assert !sock.is_empty()&&!display.is_empty()
+    env.push("WAYLAND_DISPLAY=$display")
+    let d=Display{env:env.clone(),socket:sock,dir:dir.clone()}
+    if mode=="reference"{reference(d,exe,seconds)?;return}
+    if mode=="launcher"{launcher(d,exe,display)?;return}
+    if mode=="layout"{
+        std.sys.Fs.make_dir_all("$dir/omarchy/current/theme")?
+        std.sys.Fs.make_dir_all("$dir/vitals-blood")?
+        std.sys.write_text("$dir/omarchy/current/theme/colors.toml","background = \"#161a20\"\nforeground = \"#c8d3ec\"\n")?
+        std.sys.write_text("$dir/vitals-blood/config.toml","font_size = 19\nanimations = false\nsort_by = \"invalid\"\n")?
+    }
+    if mode=="idle"{env=["env","-u","DISPLAY","WAYLAND_DISPLAY=$display"]}
+    if mode=="privacy"{env=plus(env,["strace","-D","-qq","-f","-yy","-s","0","-o","$dir/log","-e","trace=openat,creat,connect,socket,write,writev,pwrite64,unlink,rename,truncate,execve"])}
+    env.push(exe.clone())
+    let pid=launch(env,"")
+    pause(650)
+    let width=query(d,"get_tree","..|objects|select(.pid==$pid)|.rect.width")?
+    assert width==size.split("x")[0]
+    if mode=="churn"{churn(d,pid,run(".",["sha256sum",exe.clone()]).split(" ")[0].clone())?;return}
+    if mode=="layout"{
+        layout(d)?
+        change(d,"[pid=$pid] kill")
+        finish(pid,false)
+        return
+    }
+    measure(d,pid,exe,mode,seconds,samples)?
+}

@@ -1,0 +1,70 @@
+namespace tools
+fn stage(root:str,remove:bool) needs {std.sys.Process,std.sys.Stdio,std.sys.Fs}{
+    let dir=run(".",["realpath","-e","--",root.clone()]).trim().clone()
+    assert dir.starts_with("/")&&dir!="/"
+    for item in payload(){
+        let target="$dir/usr/${item.path}"
+        assert run(".",["realpath","-m",target.clone()]).trim()==target
+        if remove{
+            if std.sys.Fs.exists(target) ?? false{
+                let _=run(".",["cmp",item.source.clone(),target.clone()])
+                let _=run(".",["rm",target.clone()])
+            }
+        }else{
+            let _=run(".",["install","-Dm",item.mode.clone(),item.source.clone(),target.clone()])
+        }
+    }
+}
+fn recipe(dir:str,content:str) needs {std.sys.Process,std.sys.Stdio,std.sys.Fs} fails {std.sys.IoError}{
+    std.sys.Fs.make_dir_all(dir)?
+    std.sys.write_text("$dir/PKGBUILD",content)?
+    std.sys.write_text("$dir/.SRCINFO",run(dir,["makepkg","--printsrcinfo"]))?
+}
+fn release(tmp:str,out:str) needs {std.sys.Env,std.sys.Process,std.sys.Stdio,std.sys.Fs} fails {std.sys.IoError}{
+    let name="vitals-blood-1.0.0"
+    assert read("src/package.blood").contains("version: \"1.0.0\"")
+    let epoch=std.os.env("SOURCE_DATE_EPOCH") ?? if std.sys.Fs.exists(".git")?{run(".",["git","log","-1","--format=%ct"]).trim().clone()}else{"0"}
+    std.sys.Fs.make_dir_all(out)?
+    let sums=""
+    for package in ["vitals-blood","vitals-blood-bin"]{
+        let binary=package=="vitals-blood-bin"
+        let folder=if binary{"$name-linux-x86_64"}else{name.clone()}
+        let dest="$tmp/$folder"
+        std.sys.Fs.make_dir_all(dest)?
+        let _=run(".",["cp","LICENSE","README.md",dest.clone()])
+        if binary{
+            let _=run(".",["cp","--parents","packaging/vitals-blood.desktop","packaging/vitals-blood.svg","build/vitals-blood",dest.clone()])
+        }else{
+            let _=run(".",["cp","-r","src","tools","tests","packaging","docs","GLOSSARY.md","decisions.tsv",dest.clone()])
+            let _=run(".",["cp","-L","SPEC.md",dest.clone()])
+        }
+        let archive="$folder.tar.gz"
+        let _=run(".",["tar","--sort=name","--owner=0","--group=0","--numeric-owner","--mtime=@$epoch","--mode=u+rwX,go+rX,go-w","--exclude=__pycache__","--exclude=src/build","--exclude=tools/build","--exclude=*.pyc","-czf","$out/$archive","-C",tmp.clone(),folder.clone()])
+        let line=run(out,["sha256sum",archive.clone()])
+        sums.push(line)
+        let hash=line.split(" ")[0].clone()
+        recipe("$out/$package",pkgbuild(binary,false,hash))?
+        let _=run(out,["cp",archive.clone(),package.clone()])
+    }
+    std.sys.write_text("$out/SHA256SUMS",sums)?
+    let _=run(out,["sha256sum","-c","SHA256SUMS"])
+}
+fn packages(tmp:str) needs {std.sys.Env,std.sys.Process,std.sys.Stdio,std.sys.Fs} fails {std.sys.IoError}{
+    let _=run(".",["desktop-file-validate","packaging/vitals-blood.desktop"])
+    let expected="$tmp/expected"
+    std.sys.Fs.make_dir_all(expected)?
+    stage(expected,false);stage(expected,true)
+    assert run(expected,["find",".","-type","f"]).is_empty()
+    stage(expected,false)
+    release(tmp,"$tmp/dist")?
+    for package in ["vitals-blood","vitals-blood-bin"]{
+        let dir="$tmp/dist/$package"
+        let _=run(dir,["env","PKGDEST=$dir","SRCDEST=$dir","BUILDDIR=$dir","makepkg","--cleanbuild","--nocolor","--nosign"])
+        let archive="$package-1.0.0-1-x86_64.pkg.tar.zst"
+        assert run(dir,["pacman","-Qp",archive.clone()]).trim()=="$package 1.0.0-1"
+        std.sys.Fs.make_dir_all("$dir/root")?
+        let _=run(dir,["bsdtar","-C","root","-xf",archive.clone(),"usr"])
+        let _=run(dir,["diff","-r","$expected/usr","root/usr"])
+        std.sys.Stdio.eprintln("PASS $package payload")
+    }
+}

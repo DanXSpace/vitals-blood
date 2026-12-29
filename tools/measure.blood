@@ -1,0 +1,67 @@
+namespace tools
+struct Observation {at:u64,cpu:u64,ui:u64,tids:Vec<str>,rss:u64,peak:u64,writes:u64,reads:u64,output:u64,fds:u64}
+fn observe(pid:i32)->Observation needs {OS,std.sys.Fs} fails {std.sys.IoError}{
+    let root="/proc/$pid"
+    let ids=Vec.new<str>()
+    let sum:u64=0;let ui:u64=0
+    for e in std.sys.Fs.list("$root/task")?{
+        let name=e.name
+        ids.push(name.clone())
+        let cpu=num(read("$root/task/$name/schedstat").split(" ")[0])
+        sum+=cpu
+        if name=="$pid"{ui=cpu}
+    }
+    ids.sort()
+    Observation{at:ns(),cpu:sum,ui,tids:ids,rss:field("$root/smaps_rollup","Rss"),peak:field("$root/status","VmHWM"),
+        writes:field("$root/io","write_bytes"),reads:field("$root/io","syscr"),output:field("$root/io","syscw"),fds:std.sys.Fs.list("$root/fd")?.len()}
+}
+fn measure(d:Display,pid:i32,exe:str,mode:str,seconds:u64,samples:u64) needs {OS,std.sys.Process,std.sys.Stdio,std.sys.Fs} fails {std.sys.IoError}{
+    let digest=run(".",["sha256sum",exe.clone()]).split(" ")[0].clone()
+    std.sys.Stdio.write_out("{\"sha256\":\"$digest\",\"seconds\":$seconds,\"pid\":$pid}\n")?
+    if mode=="idle"{
+        pause(3000)
+        let prev=observe(pid)?
+        let ok=true
+        for i in 0..samples{
+            pause(seconds*1000)
+            let cur=observe(pid)?
+            assert prev.tids==cur.tids&&cur.cpu>prev.cpu&&cur.writes==0&&cur.reads>prev.reads&&cur.output>prev.output
+            let dt=(cur.at-prev.at).to_f64()
+            let pct=100.0*(cur.cpu-prev.cpu).to_f64()/dt
+            let ui=100.0*(cur.ui-prev.ui).to_f64()/dt
+            std.sys.Stdio.write_out("{\"cpu_pct\":$pct,\"ui_pct\":$ui,\"other_pct\":${pct-ui},\"rss_kib\":${cur.rss},\"high_water_kib\":${cur.peak},\"write_bytes\":${cur.writes}}\n")?
+            if pct>=0.5{ok=false}
+            prev=move cur
+        }
+        change(d,"[pid=$pid] kill")
+        finish(pid,false)
+        if !ok{std.sys.Stdio.eprintln("Visible CPU reached or exceeded 0.5% in at least one sample.");OS.exit(1)}
+        return
+    }
+    let start=ns()
+    let cycle:u64=0;let peak:u64=0;let base:u64=0;let minfd=std.u64.MAX;let maxfd:u64=0
+    loop{
+        let cur=observe(pid)?
+        let t=(cur.at-start)/1000000
+        assert cur.writes==0&&cur.rss<25600
+        peak=std.num.max(peak,cur.rss)
+        if cycle<=16{base=cur.rss}
+        minfd=std.num.min(minfd,cur.fds);maxfd=std.num.max(maxfd,cur.fds)
+        std.sys.Stdio.write_out("{\"elapsed\":${t.to_f64()/1000.0},\"rss_kib\":${cur.rss},\"write_bytes\":0,\"fds\":${cur.fds}}\n")?
+        if t>=seconds*1000{
+            change(d,"[pid=$pid] kill")
+            finish(pid,false)
+            if mode=="privacy"{pause(100);trace("${d.dir}/log")}
+            std.sys.Stdio.write_out("{\"completed\":true,\"cycles\":$cycle,\"peak_rss_kib\":$peak,\"write_bytes\":0,\"rss_change_after_warmup_kib\":${cur.rss.to_i64()-base.to_i64()},\"fd_range\":[$minfd,$maxfd]}\n")?
+            break
+        }
+        if cycle%5==0{
+            change(d,if cycle%10==0{"output * mode 800x600"}else{"output * mode 1024x720"})
+            change(d,"workspace 2");pause(300);change(d,"workspace 1")
+            let _=run(".",["sleep","1.2"])
+        }
+        cycle+=1
+        let elapsed=(ns()-start)/1000000
+        if elapsed<seconds*1000{pause(std.num.min(60000u64,seconds*1000-elapsed))}
+    }
+}

@@ -1,0 +1,89 @@
+namespace tools
+extern service OS {
+    fn pty(@ptr mut master:[i32],name:u64,term:u64,@ptr dims:[u16])->i32="forkpty"
+    fn group(pid:i32)->i32="getpgid"
+    fn flags(fd:i32,op:i32,arg:i32)->i32="fcntl"
+    fn take(fd:i32,@ptr mut buf:[u8],n:u64)->i64="read"
+    fn evict(fd:i32,start:i64,size:i64,mode:i32)->i32="posix_fadvise"
+    fn sync(fd:i32)->i32="fsync"
+    fn pid()->i32="getpid"
+    fn cd(@ptr path:[u8])->i32="chdir"
+    fn socket(domain:i32,kind:i32,proto:i32)->i32="socket"
+    fn connect(fd:i32,@ptr addr:[u8],size:u32)->i32="connect"
+    fn send(fd:i32,@ptr data:[u8],size:u64,flags:i32)->i64="send"
+    fn recv(fd:i32,@ptr mut data:[u8],size:u64,flags:i32)->i64="recv"
+    fn link(@ptr name:[u8],@ptr mut data:[u8],n:u64)->i64="readlink"
+    fn fork_child()->i32="fork"
+    fn parent()->i32="getppid"
+    fn kill(pid:i32,sig:i32)->i32="kill"
+    fn exec(@ptr name:[u8],@ptr argv:[u64])->i32="execvp"
+    fn copy(@ptr s:[u8])->u64="strdup"
+    fn wait(pid:i32,@ptr mut status:[i32],options:i32)->i32="waitpid"
+    fn exit(code:i32)="_exit"
+    fn control(op:i32,arg:u64,b:u64,c:u64,d:u64)->i32="prctl"
+    fn sleep(us:u32)->i32="usleep"
+    fn clock(id:i32,@ptr mut t:[u64])->i32="clock_gettime"
+    fn open(@ptr name:[u8],flags:i32,mode:u32)->i32="open"
+    fn redirect(fd:i32,target:i32)->i32="dup2"
+    fn close(fd:i32)->i32="close"
+}
+fn z(s:str)->Vec<u8>{let b=std.bytes.of_str(s);b.push(0);b}
+fn ns()->u64 needs {OS}{
+    let t:Vec<u64> = [0,0]
+    assert OS.clock(1,mut t)==0
+    t[0]*1000000000+t[1]
+}
+fn pause(ms:u64) needs {OS}{
+    let end=ns()+ms*1000000
+    loop{
+        let t=ns()
+        if t>=end{break}
+        let _=OS.sleep(std.num.min(500000u64,(end-t)/1000+1).to_u32())
+    }
+}
+fn launch(args:Vec<str>,output:str)->i32 needs {OS}{
+    let pid=OS.fork_child()
+    assert pid>=0
+    if pid==0{
+        assert OS.control(1,9,0,0,0)==0&&OS.parent()!=1
+        if !output.is_empty(){
+            let fd=OS.open(z(output),577,384)
+            assert fd>=0&&OS.redirect(fd,1)==1
+            let _=OS.close(fd)
+        }
+        let argv=Vec.new<u64>()
+        for a in args{argv.push(OS.copy(z(a)))}
+        argv.push(0)
+        let _=OS.exec(z(args[0]),argv)
+        OS.exit(127)
+    }
+    pid
+}
+fn finish(pid:i32,terminate:bool) needs {OS}{
+    assert pid>0
+    if terminate{let _=OS.kill(pid,15)}
+    let status:Vec<i32> = [0]
+    for i in 0..250{
+        if OS.wait(pid,mut status,1)==pid{assert terminate||status[0]==0;return}
+        pause(20)
+    }
+    let _=OS.kill(pid,9)
+    let _=OS.wait(pid,mut status,0)
+    assert terminate
+}
+fn num(s:str)->u64{std.num.parse_u64(s.trim()) ?? {assert false;0u64}}
+fn words(s:str)->Vec<str>{
+    let out=Vec.new<str>()
+    for w in s.trim().replace("\t"," ").split(" "){if !w.is_empty(){out.push(w.clone())}}
+    out
+}
+fn field(path:str,key:str)->u64 needs {std.sys.Fs}{
+    for line in read(path).lines(){if line.starts_with("$key:"){return num(words(line)[1])}}
+    assert false
+    0
+}
+fn plus(prefix:Vec<str>,args:Vec<str>)->Vec<str>{
+    let result=prefix.clone()
+    for item in args{result.push(item.clone())}
+    result
+}

@@ -1,0 +1,25 @@
+# Vitals development tools
+
+Run `blood run -- COMMAND` in this directory with Blood 0.0.25. For repeated work, compile once with `blood build -o ../build/tools` after creating the build directory. Invoke the result as `build/tools COMMAND` from the repository root. The runner resolves arguments and output paths from the repository root.
+
+| Command | Purpose |
+|---|---|
+| `build`, `check`, `clean` | Build and strip the baseline x86-64 executable, check the source, or remove the executable. |
+| `test` | Run unit tests, the synthetic filesystem and input tests, process tests, a local Hyprland socket fixture and both pressure replays. Uses coreutils and util-linux including prlimit. |
+| `smoke` | Check themes, text and scaling in private Sway sessions, then run for five seconds. Requires Sway, jq, grim and ImageMagick. |
+| `privacy [seconds]` | Trace writes, file operations and network use in a private Sway session with strace. Defaults to eight seconds. |
+| `idle [seconds] [samples] [binary]` | Measure visible CPU use in a 1261 × 1390 Sway tile. The app can read the live Hyprland session. Defaults to three 20-second samples. Every sample must stay below 0.5%. |
+| `endurance [seconds]` | Log RSS, descriptors and storage writes in private Sway. Defaults to eight hours. |
+| `churn` | Check 500 children and 100 visibility and resize cycles. Requires enough available descriptors for all 100 watched handles per batch. |
+| `validate LOG [CHURN [EXIT [BINARY]]]` | Verify JSONL identity, duration, shutdown and limits. Requires eight hours or 92 minutes with a separate churn log. EXIT supplies an external shutdown record for an early close. |
+| `native [visible] [hidden] [runs] [interval] [binary]` | Open a temporary Hyprland tile, measure it, move it to an unused workspace and close it. Defaults to 15 and 12 seconds with two-second sampling. Requires hyprctl and jq. |
+| `present` | Check a probe window with Wayland presentation feedback. Set PRESENT_RESIZE=1 for Hyprland resizing. Set PRESENT_COLD=1 and PRESENT_PAIRS=1 for a private cold and warm pair using fincore. |
+| `reference USR [seconds]` | Compare Mission Center, Vitals and btop in private Sway. Supply an extracted Mission Center usr directory. Uses bubblewrap, dbus-run-session, glib-compile-schemas and a drained pseudoterminal. Defaults to 20 seconds per program. |
+| `record [seconds]` | Write aggregate CPU, pressure and available memory to CSV. Defaults to 90 seconds. |
+| `pressure` | Record all 311 samples in a disposable KVM guest. The pressure load runs only in the guest. |
+| `hardware` | Boot the virtual battery and process workload, suspend and wake the VM, then verify shutdown. |
+| `package`, `release`, `aur`, `lifecycle`, `clean-root` | See the [Arch guide](../packaging/README.md). |
+
+Build before running live tests. The VM commands require QEMU, KVM access, bsdtar and a readable kernel image at the running kernel's module path. Hardware testing also uses iasl, Sway, fontconfig and the Arch xkeyboard-config layout. Use QEMU to override the emulator executable and VM_CPU to override the default Nehalem hardware-test CPU.
+
+The driver invokes installed utilities with argument arrays. It does not require Python, Make, a shell script or a project C compiler adapter. The Blood compiler still uses the system toolchain. Scripts and Make targets mentioned in earlier validation reports refer to those historical builds.

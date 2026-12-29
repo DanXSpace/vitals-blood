@@ -1,0 +1,59 @@
+namespace tools
+// jq only extracts fields. Reject absent fields rather than defaulting to zero.
+fn extract(path:str,filter:str)->Vec<str> needs {std.sys.Process,std.sys.Stdio}{
+    run(".",["jq","-sr",filter.clone(),path.clone()]).trim().lines()
+}
+fn median(mut values:Vec<u64>)->f64{
+    values.sort()
+    let n=values.len()
+    (values[n/2]+values[(n-1)/2]).to_f64()/2.0
+}
+fn decimal(s:str)->f64{std.num.parse_f64(s) ?? {assert false;0.0}}
+fn validate(a:Vec<str>) needs {std.sys.Process,std.sys.Stdio}{
+    let digest=run(".",["sha256sum",if a.len()>4{a[4].clone()}else{"build/vitals-blood"}]).split(" ")[0].clone()
+    let path=a[1]
+    let header=words(extract(path,".[0]|[.sha256,.seconds,.pid]|@tsv")[0])
+    let minimum:u64=if a.len()>2{5520}else{28800}
+    assert header[0]==digest&&num(header[1])>=minimum
+    let lines=extract(path,".[1:][]|[.elapsed,.rss_kib,.write_bytes,.fds,.completed,.cycles,.peak_rss_kib]|@tsv")
+    let last:f64=0.0;let peak:u64=0
+    let memory=Vec.new<u64>();let fds=Vec.new<u64>()
+    let hour:u64=1
+    for i in 0..lines.len(){
+        let v=lines[i].split("\t")
+        if i+1==lines.len()&&a.len()<4{
+            assert v[4]=="true"&&num(v[5])+1==lines.len()&&num(v[6])==peak&&num(v[2])==0&&last>=decimal(header[1])
+            break
+        }
+        let t=decimal(v[0])
+        assert (i==0&&t<=1.0)||(i>0&&t>last&&t-last<=120.0)
+        if t>=(hour*3600).to_f64(){
+            std.sys.Stdio.eprintln("hour $hour median KiB ${median(mut memory)} median fds ${median(mut fds)}")
+            memory.clear();fds.clear();hour+=1
+        }
+        peak=std.num.max(peak,num(v[1]))
+        assert peak<25600&&num(v[2])==0
+        memory.push(num(v[1]));fds.push(num(v[3]))
+        last=t
+    }
+    assert last>=minimum.to_f64()
+    if a.len()>3{
+        let exit=words(extract(a[3],".[0]|[.sha256,.pid,.requested_seconds,.elapsed,.exit_code,.write_bytes,.peak_kib]|@tsv")[0])
+        assert exit[0]==digest&&exit[1]==header[2]&&exit[2]==header[1]&&decimal(exit[3])==last&&num(exit[4])==0&&num(exit[5])==0&&num(exit[6])<25600
+    }
+    if a.len()>2{
+        let log=a[2]
+        let meta=words(extract(log,"[.[0].sha256,.[0].mode,.[-1].completed,.[-1].exit_code,.[-1].children,.[-1].cycles,length]|@tsv")[0])
+        assert std.text.join(meta," ")=="$digest accelerated true 0 500 100 13"
+        let batches=extract(log,".[2:-1][]|[.batch,.loaded.opened,.loaded.matches,.cleared.matches]|@tsv")
+        for i in 0..10{
+            let row=words(batches[i])
+            assert num(row[0])==i+1&&num(row[1])==50&&num(row[2])>0&&num(row[3])==0
+        }
+        for line in extract(log,"(.[1].baseline, (.[2:-1][]|.loaded,.cleared))|[.write_bytes,.rss_kib,.peak_kib]|@tsv"){
+            let row=words(line)
+            assert num(row[0])==0&&num(row[1])<25600&&num(row[2])<25600
+        }
+    }
+    std.sys.Stdio.eprintln("PASS duration, identity, resource limits and shutdown")
+}
