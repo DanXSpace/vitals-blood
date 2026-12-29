@@ -550,9 +550,9 @@ failed:
     return false;
   }
 }
-static void map_windows(Snapshot *s, bool reuse_reply);
+static void map_windows(Snapshot *s, bool reuse_reply, const char *pre_reply);
 static bool group_rows(Snapshot *s, unsigned *cap);
-void proc_collect(void) {
+static void collect_with_reply(const char *pre_reply) {
   Snapshot *s = calloc(1, sizeof *s);
   release(pending);
   pending = NULL;
@@ -577,7 +577,7 @@ void proc_collect(void) {
   }
   unsigned n = s->count;
   s->raw_count = n;
-  map_windows(s, true);
+  map_windows(s, true, pre_reply);
   if (!group_rows(s, &cap))
     goto failed;
   if (n > before_cap) {
@@ -608,6 +608,7 @@ failed:
   before_count = before_cap = 0;
   last_time = last_awake = 0;
 }
+void proc_collect(void) { collect_with_reply(NULL); }
 
 U vt_count(void) { return view ? view->count : 0; }
 U vt_field(U i, U k, U j) {
@@ -967,17 +968,25 @@ static bool same_windows(const Window *a, unsigned an, const Window *b,
   return true;
 }
 static bool fetch_windows(Snapshot *s, bool mark_apps, bool *new_app,
-                          bool reuse_reply) {
+                          bool reuse_reply, const char *pre_reply) {
   size_t limit = 1024 * 1024;
   char *local_reply = NULL;
   size_t local_cap = 0;
   char **reply_ptr = reuse_reply ? &worker_reply : &local_reply;
   size_t *cap_ptr = reuse_reply ? &worker_reply_cap : &local_cap;
-  json_object *list = query_grow("j/clients", reply_ptr, cap_ptr, limit)
-                          ? json_tokener_parse(*reply_ptr)
-                          : NULL;
+  json_object *list = NULL;
+  if (pre_reply) {
+    list = json_tokener_parse(pre_reply);
+  } else if (query_grow("j/clients", reply_ptr, cap_ptr, limit)) {
+    list = json_tokener_parse(*reply_ptr);
+  }
   if (!reuse_reply)
     free(local_reply);
+  else if (mark_apps && worker_reply_cap > 65536) {
+    free(worker_reply);
+    worker_reply = NULL;
+    worker_reply_cap = 0;
+  }
   if (!json_object_is_type(list, json_type_array)) {
     if (list)
       json_object_put(list);
@@ -1018,8 +1027,8 @@ static bool fetch_windows(Snapshot *s, bool mark_apps, bool *new_app,
     qsort(s->windows, s->window_count, sizeof(Window), window_order);
   return true;
 }
-static void map_windows(Snapshot *s, bool reuse_reply) {
-  if (!fetch_windows(s, true, NULL, reuse_reply))
+static void map_windows(Snapshot *s, bool reuse_reply, const char *pre_reply) {
+  if (!fetch_windows(s, true, NULL, reuse_reply, pre_reply))
     return;
   for (unsigned j = 0; j < s->window_count; j++) {
     Row *p = lookup(s->rows, s->count, s->windows[j].owner);
@@ -1037,14 +1046,20 @@ int proc_refresh_windows(void) {
   }
   Snapshot probe = {.rows = published->rows, .raw_count = published->raw_count};
   bool new_app = false;
-  bool ok = fetch_windows(&probe, false, &new_app, true);
+  bool ok = fetch_windows(&probe, false, &new_app, true, NULL);
   bool unchanged = ok && !new_app &&
                    same_windows(probe.windows, probe.window_count,
                                 published->windows, published->window_count);
   free(probe.windows);
-  if (unchanged)
+  if (unchanged) {
+    if (worker_reply_cap > 65536) {
+      free(worker_reply);
+      worker_reply = NULL;
+      worker_reply_cap = 0;
+    }
     return 0;
-  proc_collect();
+  }
+  collect_with_reply(ok ? worker_reply : NULL);
   return 1;
 }
 static bool same_identity(int dir, const Row *original) {
@@ -1061,7 +1076,7 @@ static U focus(const Row *p, U j) {
   if (!owner)
     return result("Missing window owner", false);
   Snapshot current = {0};
-  map_windows(&current, false);
+  map_windows(&current, false, NULL);
   bool matched = false;
   for (unsigned k = 0; k < current.window_count; k++)
     if (!window_order(current.windows + k, w)) {

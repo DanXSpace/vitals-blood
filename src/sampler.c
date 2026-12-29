@@ -186,8 +186,8 @@ uint64_t vt_launch(uint64_t ms, uint64_t minutes) {
   ready = -1;
   struct rlimit rl;
   unsigned used = sampler_open_fds();
-  if (getrlimit(RLIMIT_NOFILE, &rl) == 0 && used < rl.rlim_cur &&
-      rl.rlim_cur - used >= 16)
+  if (getrlimit(RLIMIT_NOFILE, &rl) == 0 && rl.rlim_cur >= 128 &&
+      used < rl.rlim_cur && rl.rlim_cur - used >= 64)
     ready = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
   if (pthread_create(&worker, NULL, collect, NULL)) {
     if (ready >= 0) {

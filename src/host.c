@@ -56,9 +56,9 @@ enum {
   ICON_COUNT = 24,
   BAND_BYTES = 768 * 1024,
   BAND_MIN_BYTES = 256 * 1024,
-  MAP_BUDGET = 4 * 1024 * 1024,
-  RSS_CAP_KIB = 21504,
-  RSS_RECLAIM_KIB = 23040
+  MAP_BUDGET = 1536 * 1024,
+  RSS_CAP_KIB = 19968,
+  RSS_RECLAIM_KIB = 22528
 };
 typedef struct {
   char name[96];
@@ -942,7 +942,7 @@ static bool rasterize(Frame *frame) {
         }
         bool both_mapped = frame->pixels && sib->pixels && y <= mapped_h &&
                            y <= sib->map_rows;
-        if (clean_in_sib && (both_mapped || stride <= 8192 || broad) &&
+        if (clean_in_sib && (both_mapped || stride <= 12288 || broad) &&
             copy_rows(frame, sib, start, y - start, stride)) {
           for (int k = start; k < y; k++)
             spans[k] = (Span){0, 0};
