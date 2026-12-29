@@ -1,5 +1,24 @@
 # Blood performance measurements
 
+## Phase 4 session analysis at 05fc41a
+
+The [test suite](results/phase4/test.log) exercised the analysis controls at 360 and 1040 pixels, PID reuse, changes to group membership, single allocations, pauses and alert suppression. A separate Blood process allocated 768 KiB every two seconds. In a private Sway and D-Bus session with a 16 MiB threshold, the growth view flagged it and a Quickshell service received [one notification](results/phase4/notification.log). The test lasted 72 seconds, with the notification service running only inside the test session. A [Hyprland check](results/phase4/compact.log) opened Vitals with `--compact`, expanded it with C and toggled compact mode again. The compositor confirmed floating, pinning and restoration.
+
+The [hardware VM](results/phase4/hardware.log) ran 1,000 extra tasks, the [churn check](results/phase4/churn.jsonl) completed 100 cycles with 500 children and the [privacy check](results/phase4/privacy.log) measured zero writes over eight seconds. These short runs do not establish endurance. Performance measurements below used default settings, with desktop notifications disabled. Enabling them keeps regular sampling active while hidden and loads libnotify when the first alert fires.
+
+The [desktop run](results/phase4/native.jsonl) measured 0.405% of one logical core while visible at 1261 × 1390 and 0.039% while hidden, with a peak sampled RSS of 12.50 MiB. Three [cold launches](results/phase4/presentation.log) took 50.5–52.0 ms. Warm launches took 36.5–37.9 ms. Scrolling reached 300 FPS and [resizing](results/phase4/resize.log) reached 299 FPS.
+
+| Application | Activity interval | CPU, one logical core | Ending RSS |
+|---|---:|---:|---:|
+| Vitals (default) | 1 s | 0.400% | 10.07 MiB |
+| btop | 1 s | 0.600% | 12.19 MiB |
+| Vitals | 2 s | 0.314% | 9.77 MiB |
+| btop (default) | 2 s | 0.346% | 12.27 MiB |
+
+Run `build/tools btop 30` to repeat the [comparison](results/phase4/btop.jsonl). Each of four 1024 × 720 Sway windows ran for 30 seconds after warm-up. The btop figures exclude Foot. Other validation workloads overlapped parts of this comparison. Vitals used less CPU at matched intervals in this run. The two-second gap is small. With the default intervals btop used less CPU. Vitals used less memory at both intervals, although the one-second result missed the 10 MiB stretch goal and CPU exceeded the 0.30% stretch goal.
+
+The [initial idle run](results/phase4/overlap.jsonl) exceeded the 0.5% CPU target in one 30-second window at 0.591% during process churn. After the other tests finished, [three isolated samples](results/phase4/idle.jsonl) from `build/tools idle 30 3` averaged 0.450% with a maximum of 0.457%. All three recorded zero writes.
+
 ## Phase 3 hardware support at 9c0c4c1
 
 The [desktop test](results/phase3/native.jsonl) measured 0.403% of one logical core for 30 seconds visible at 1261 × 1390 and 0.041% for 32 seconds hidden. Peak sampled RSS was 12.27 MiB. Three [30-second idle windows](results/phase3/idle.jsonl) averaged 0.455%. These meet the 0.5% visible and 0.1% hidden CPU limits. Visible CPU exceeds the 0.30% stretch goal.
