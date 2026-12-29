@@ -1,0 +1,12 @@
+launch_us=49074
+frames=1042 lost=1 unresolved=0 changed=900 fps=300 widths=1 p50_us=3333 p95_us=3335
+launch_us=35096
+frames=1043 lost=0 unresolved=0 changed=900 fps=300 widths=1 p50_us=3333 p95_us=3335
+launch_us=52011
+frames=1043 lost=0 unresolved=0 changed=900 fps=300 widths=1 p50_us=3333 p95_us=3334
+launch_us=35108
+frames=1043 lost=0 unresolved=0 changed=900 fps=300 widths=1 p50_us=3333 p95_us=3334
+launch_us=51223
+frames=1043 lost=0 unresolved=0 changed=900 fps=300 widths=1 p50_us=3333 p95_us=3334
+launch_us=101120
+frames=1024 lost=0 unresolved=0 changed=900 fps=300 widths=1 p50_us=3333 p95_us=3334

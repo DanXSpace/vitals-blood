@@ -1,5 +1,22 @@
 # Blood performance measurements
 
+## Phase 2 customisation at 620b5b3
+
+In a single [desktop run](results/phase2/native.jsonl) at 1261 × 1390, Vitals used 0.374% of one logical core while visible and 0.034% while hidden. Peak sampled RSS was 12.16 MiB. Three separate [30-second visible samples](results/phase2/idle.jsonl) averaged 0.407% CPU. This meets the 0.5% visible target and misses the 0.30% stretch goal.
+
+The [live refresh trace](results/phase2/refresh.log) shows the same sampler opening `/proc/stat` at one second, then 250 ms, then two seconds. Closing without saving left the temporary configuration directory without a settings file. The [test suite](results/phase2/test.log) also checks explicit saving, restarting, overwriting a preset and refusing to replace symlinks.
+
+| Application | Activity interval | CPU, one logical core | Ending RSS |
+|---|---:|---:|---:|
+| Vitals (default) | 1 s | 0.376% | 9.39 MiB |
+| btop | 1 s | 0.607% | 12.23 MiB |
+| Vitals | 2 s | 0.268% | 9.38 MiB |
+| btop (default) | 2 s | 0.305% | 12.25 MiB |
+
+Run `build/tools btop 60` to repeat the [comparison](results/phase2/btop.jsonl). Each application ran for one minute per interval in a 1024 × 720 private Sway window. Foot is excluded. Some validation runs overlapped these samples. Vitals used less CPU and memory at matched intervals. With both defaults, btop used less CPU.
+
+Across the [first run](results/phase2/presentation.log) and [repeat](results/phase2/repeat.log), six cold starts took 49.1–52.6 ms. One warm start took 101.1 ms and the other five took 34.9–40.2 ms. Scrolling reached 300 FPS and [resizing](results/phase2/resize.log) reached 297 FPS. The 4K measurements below apply to earlier builds.
+
 ## Phase 1 monitoring features at 19fca74
 
 At matched activity intervals Vitals used **43.6% less CPU at one second** and **15.3% less at two seconds** in this run. With both defaults, Vitals used 19.9% less RSS and 0.028 percentage points more CPU. Its one-second CPU use was above the 0.30% stretch goal.
