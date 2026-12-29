@@ -51,3 +51,18 @@ The goal was to preserve the selected task and focus target, provide the evidenc
 Opus reported four findings and Codex CLI reported eight. Zero were dropped from either reviewer. Two duplicate reproductions were combined across reviewers. Mount and temperature evidence share one history fix. Also reproduced during local verification were a lost graph position on Back and L expanding a group instead of moving to the next window.
 
 The fixes are in the changes from d8a5939 through 45e5149. Run make test to exercise the application, delivery, collector and process-window regressions. The reviewer evidence audit confirmed the previous executable's hash and short measurements, with no completed endurance record. This review records the failures of d8a5939 and local verification of fixes. It does not certify the successor's performance.
+
+## RC6 CPU optimization interrogation (e56564a through c5644d5)
+
+Seven rounds of dual-model adversarial review (Opus at high effort and Codex at high effort in isolated worktrees) tested PR #2 against `0e26f12`. Every reproduced regression received a targeted fix and a permanent test in `src/tests/` before the next round.
+
+- **Round 1 (`9a65ef6`).** Removed static `/sys/block` mtime caching, removed the 16-channel thermal cap, fixed GPU and hwmon resume and permission recovery, replaced fixed 32 KiB procfs buffers, guarded NULL `qsort` on empty Hyprland client lists, fixed cursor and partial-mmap pixel mismatches, and closed descriptor leaks at `RLIMIT_NOFILE=64`.
+- **Round 2 (`9729e94`).** Added RSS-capped frame mapping in `src/host.c`, removed `limit_state` and class-directory mtime caches in `src/metrics.c`, guarded `user_cache` against `EMFILE`, and fixed 4K UI overhead with a fixed band grid and whole-run `copy_rows`.
+- **Round 3 (`bdaa2c4`).** Added periodic RSS reclamation, capped `vt_event` polling to 16 ms while keys are held, switched descriptor budgets to `count_open_fds()` headroom, removed multi-chip open handles and block FD caches, added `ferror()` checks in `users()`, restored sysfs fallback on `SIOCGIFINDEX` `EPERM`, and removed `gpu_cache`.
+- **Round 4 (`b7f5a78`).** Replaced heap procfs buffers with fixed 32 KiB streaming `ProcReader`, restored single-pass `readdir` ordering in `sensors()`, removed `freq_fds` and `block_cache`, gated `ready` eventfd on free descriptors, and added an `(sx, sy)` scaled-font set cache.
+- **Round 5 (`ac88823`).** Used `SDL_GetWindowDisplayScale` to prevent fractional-resize font thrashing, shrank `FONT_SETS` to 4 and `BAND_BYTES` to 256 KiB under pressure, and removed persistent `proc_fds[]` so every procfs file opens live.
+- **Round 6 (`4852824`).** Invalidated both cached frames when `band_bytes` shrinks, restored frame mappings via `try_map_frame()` once RSS drops, and compared window titles in `same_windows()`.
+- **Round 7 (`1f346a1`).** Opus reported zero regressions against `0e26f12`. Lowered `MAP_BUDGET` to 1,536 KiB and freed oversized `worker_reply` buffers for large Hyprland replies, reused `worker_reply` in `proc_refresh_windows()` to eliminate duplicate IPC queries, and raised `ready` eventfd headroom to 64 free descriptors.
+- **Packaging verification (`c5644d5`).** Fixed a Wayland wakeup race with `wl_display_prepare_read()` in `vt_event()` after `tests/launcher.py` caught a 414 ms close stall caused by SDL3's cursor thread draining the Wayland socket. Close latency dropped to 4.0 ms across 50 consecutive trials.
+
+All verification commands, including `make test`, native Hyprland, five-minute private idle, cold launch, 300 FPS presentation, KVM Nehalem, clean-root packaging, from-source rebuild, 92-minute endurance, and 500-child churn, ran on `c5644d5` (`0b68c94a`). Logs are in `docs/results/revision6/`.

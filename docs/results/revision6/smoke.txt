@@ -3,66 +3,66 @@ cd src && BLOOD_CPU=generic blood build --release --opt 3 -o ../build/vitals-blo
 ok: built vitals.main -> ../build/vitals-blood
 strip build/vitals-blood
 src/tests/host-check.sh
-frames=48 errors=0 mean_us=935.08
+frames=48 errors=0 mean_us=887.27
 PASS native Wayland launch, drawing, key, UTF-8 input, scaled pointer, close
 src/tests/proc-hypr.sh
 ok: switched focus to exact test window, then rejected closed target
 cc -O2 src/metrics.c src/tests/metrics-smoke.c -o build/metrics-smoke
 build/metrics-smoke
-0 9
-1 71
-2 12
+0 1
+1 58
+2 3
 3 36
-4 633
-5 911
-6 61
-7 349705
+4 1159
+5 1944
+6 56
+7 387611
 8 0
 9 0
 10 0
 11 32442824
-12 9420864
-13 11879248
-14 8366260
+12 13722044
+13 14664600
+14 8049060
 15 8388604
-16 53
+16 39
 17 16
-18 19
-19 4470
+18 0
+19 4633
 20 42
 21 0
 22 18446744073709551615
-23 0
-24 0
+23 4096
+24 151552
 25 63
 26 57
-27 2903
+27 4229
 28 18446744073709551615
 29 18446744073709551615
 30 0
 31 18446744073709551615
 AMD Ryzen 7 7800X3D 8-Core Processor
 16 logical CPUs
-Load  1m 2.00   5m 1.72   15m 2.40
+Load  1m 1.40   5m 1.21   15m 1.22
 Stalls over 10s  0.00%
-Temperature   61 C
+Temperature   56 C
 Total       30.94 GiB
-Used        21.96 GiB
-Available   8.98 GiB
-Cache       11.33 GiB
-Swap        7.98 / 8.00 GiB
+Used        17.85 GiB
+Available   13.09 GiB
+Cache       13.99 GiB
+Swap        7.68 / 8.00 GiB
 Stalls over 10s  0.00%
 AMD GPU   card1
-Activity   12%
-VRAM   4.60 / 15.92 GiB
-mem   56 C
-edge   53 C
-junction   56 C
-Power   52 W
+Activity   3%
+VRAM   2.24 / 15.92 GiB
+mem   40 C
+edge   39 C
+junction   41 C
+Power   29 W
 Fan   0 RPM
-Core clock   637 MHz
-Memory clock   1258 MHz
-nvme0n1   Read 0.0 B/s   Write 0.0 B/s
+Core clock   381 MHz
+Memory clock   772 MHz
+nvme0n1   Read 4.0 KiB/s   Write 148.0 KiB/s
 sda   Read 0.0 B/s   Write 0.0 B/s
 Stalls over 10s  0.00%
 /   36% used   1.2 TiB of 1.8 TiB available
@@ -73,28 +73,28 @@ Stalls over 10s  0.00%
 /run/media/dholun/Elements   42% used   2.1 TiB of 3.6 TiB available
 enp9s0   RX 0.0 B/s   TX 0.0 B/s
 Total   RX 0.0 B   TX 0.0 B
-wlp10s0   RX 633.0 B/s   TX 911.0 B/s
-Total   RX 73.4 GiB   TX 10.0 GiB
+wlp10s0   RX 1.1 KiB/s   TX 1.9 KiB/s
+Total   RX 75.4 GiB   TX 10.6 GiB
 br-403d5ef05713   RX 0.0 B/s   TX 0.0 B/s
-Total   RX 1.1 MiB   TX 5.6 MiB
+Total   RX 1.8 MiB   TX 6.6 MiB
 docker0   RX 0.0 B/s   TX 0.0 B/s
 Total   RX 0.0 B   TX 0.0 B
 veth03a9512   RX 0.0 B/s   TX 0.0 B/s
-Total   RX 186.9 MiB   TX 35.8 MiB
+Total   RX 209.5 MiB   TX 40.7 MiB
 vethd68e056   RX 0.0 B/s   TX 0.0 B/s
-Total   RX 33.8 MiB   TX 192.6 MiB
-All interfaces   RX 73.6 GiB   TX 10.2 GiB
-amdgpu  mem   56.0 C
-amdgpu  edge   53.0 C
-amdgpu  junction   56.0 C
-k10temp  Tccd1   44.8 C
-k10temp  Tctl   60.8 C
+Total   RX 39.1 MiB   TX 216.1 MiB
+All interfaces   RX 75.7 GiB   TX 10.9 GiB
+k10temp  Tccd1   42.0 C
+k10temp  Tctl   55.9 C
+amdgpu  mem   40.0 C
+amdgpu  edge   39.0 C
+amdgpu  junction   41.0 C
 acpitz  temp1   17.0 C
-gigabyte_wmi  temp3   60.0 C
-gigabyte_wmi  temp4   36.0 C
-gigabyte_wmi  temp1   24.0 C
-gigabyte_wmi  temp5   44.0 C
-gigabyte_wmi  temp2   48.0 C
-prom21_xhci  temp1   57.4 C
-nvme  Composite   37.9 C
-nvme  Sensor 1   37.9 C
+gigabyte_wmi  temp3   55.0 C
+gigabyte_wmi  temp4   32.0 C
+gigabyte_wmi  temp1   22.0 C
+gigabyte_wmi  temp5   40.0 C
+gigabyte_wmi  temp2   47.0 C
+prom21_xhci  temp1   56.5 C
+nvme  Composite   34.9 C
+nvme  Sensor 1   34.9 C

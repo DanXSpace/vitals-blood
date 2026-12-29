@@ -12,6 +12,7 @@ Linux metric fixtures passed
 PASS memory accounting with separate cache
 PASS CPU name, live clocks and topology changes
 PASS non-contiguous processor identifiers
+PASS production metric caches, recovery, scaling and shutdown
 python3 tests/app.py
 ok: built vitals.main -> probe
 PASS user workflow
@@ -37,9 +38,10 @@ ok: fresh reads, resume rebaseline and restart descriptor cleanup
 ok: fresh reads, resume rebaseline and restart descriptor cleanup
 ok: failed enumeration invalidates the list and resets rates
 ok: descriptor pressure does not truncate snapshots
+ok: transient passwd lookup failure recovers on next scan
 cc -O3 src/tests/host-pixels.c -lSDL3 -lcairo -lfontconfig -lwayland-client -lm -o build/check-pixels
 build/check-pixels
-frames=48 errors=0 mean_us=936.55
+frames=48 errors=0 mean_us=882.55
 python3 tests/replay-pressure.py
 note: test verdict cache disabled for .: native link inputs could not be proved
 ok listed=0 picked=5 executed=5 passed=5 failed=0 skipped=0 refused=0
