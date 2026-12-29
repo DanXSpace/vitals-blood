@@ -1,5 +1,24 @@
 # Blood performance measurements
 
+## Phase 3 hardware support at 9c0c4c1
+
+The [desktop test](results/phase3/native.jsonl) measured 0.403% of one logical core for 30 seconds visible at 1261 × 1390 and 0.041% for 32 seconds hidden. Peak sampled RSS was 12.27 MiB. Three [30-second idle windows](results/phase3/idle.jsonl) averaged 0.455%. These meet the 0.5% visible and 0.1% hidden CPU limits. Visible CPU exceeds the 0.30% stretch goal.
+
+This host has one AMD card. The [live trace](results/phase3/gpu-trace.log) shows one-second activity reads continuing while a separate thread checks for PCIe counters. This card exposes link speed and width but no packet counter. Intel Xe and i915, NVIDIA, multiple adapters, PCIe estimates and labeled per-core temperatures were checked with [fixtures](results/phase3/test.log). The NVIDIA tests load a Blood shared library with the NVML calling conventions. Physical Intel and NVIDIA performance remains unmeasured.
+
+The [VM](results/phase3/hardware.log) ran 1,000 additional tasks. The [churn test](results/phase3/churn.jsonl) completed 100 cycles with 500 children. The [privacy run](results/phase3/privacy.log) recorded no writes in eight seconds. These are short checks. Earlier endurance and 4K results apply to other builds.
+
+[Scrolling](results/phase3/presentation.log) reached 300 FPS and [resizing](results/phase3/resize.log) reached 297 FPS. Three cold launches took 118–214 ms, missing the 100 ms target. A [repeat](results/phase3/repeat.log) on the same build measured 49–52 ms for four cold launches. Warm launches spanned 35–60 ms across both runs. The cause of the variation is unknown.
+
+| Application | Activity interval | CPU, one logical core | Ending RSS |
+|---|---:|---:|---:|
+| Vitals (default) | 1 s | 0.387% | 9.57 MiB |
+| btop | 1 s | 0.569% | 12.19 MiB |
+| Vitals | 2 s | 0.311% | 9.58 MiB |
+| btop (default) | 2 s | 0.337% | 12.23 MiB |
+
+Run `build/tools btop 30` to repeat the [comparison](results/phase3/btop.jsonl). Each of four private Sway windows ran at 1024 × 720 for 30 seconds after warm-up. CPU includes all application threads and excludes Foot. Other tests overlapped parts of the comparison. Vitals used less RSS at both intervals. Its CPU was lower at one second. At two seconds the small CPU difference reversed in an [interrupted 60-second run](results/phase3/partial-btop.jsonl), so the lead there is inconclusive. With the default intervals, btop used less CPU.
+
 ## Phase 2 customisation at 620b5b3
 
 In a single [desktop run](results/phase2/native.jsonl) at 1261 × 1390, Vitals used 0.374% of one logical core while visible and 0.034% while hidden. Peak sampled RSS was 12.16 MiB. Three separate [30-second visible samples](results/phase2/idle.jsonl) averaged 0.407% CPU. This meets the 0.5% visible target and misses the 0.30% stretch goal.

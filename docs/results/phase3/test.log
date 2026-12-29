@@ -1,0 +1,28 @@
+ok listed=0 picked=31 executed=31 passed=31 failed=0 skipped=0 refused=0
+
+PASS process tests 64
+PASS process tests 4096
+PASS process tests ipc
+PASS settings, explicit persistence, preset overwrite, restart and symlink protection
+PASS GPU switching, isolated disk selection and CPU temperatures at 360 and 1040 pixels
+PASS nested process tree, inspector and independent network and disk selections
+PASS user workflow
+PASS H/L in group inspection select the focus destination and E shows members
+PASS reverse and restore the active sort with R
+PASS desktop and tiled view navigation, search, expansion and pause
+PASS clicked CPU inspection, frozen timeline, cancellation without external effects
+PASS resource and range shortcuts, search and confirmation isolation
+PASS graph hover at both endpoints and midpoint
+PASS stale targets, unavailable frames, back navigation and 1000 rows
+PASS dismissal persists through pause
+PASS dismissal survives missing observations until sustained recovery
+PASS scoped dismissals and matching evidence through recovery and pause
+PASS expanded process ancestry
+PASS application CPU denominator, contention, candidates and absent thermal limit
+PASS pointer below 1000 logical pixels
+PASS initial identity after sort, invalid process state and return to graph position
+PASS resource keys follow identity and ranges respect history settings
+PASS basic metrics
+PASS production metrics
+PASS hardware metrics
+PASS 270 quiet thresholds

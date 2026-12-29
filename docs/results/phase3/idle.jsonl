@@ -1,0 +1,4 @@
+{"sha256":"5ff140a3a9d15833575066ddff279042981e65d796ce312ede171015f24fc63b","seconds":30,"pid":835677}
+{"cpu_pct":0.44779073830942556,"ui_pct":0.14328352307842251,"other_pct":0.30450721523100305,"rss_kib":11764,"high_water_kib":11764,"write_bytes":0}
+{"cpu_pct":0.46649310235963837,"ui_pct":0.13924598171231478,"other_pct":0.3272471206473236,"rss_kib":11880,"high_water_kib":11880,"write_bytes":0}
+{"cpu_pct":0.45005162764228823,"ui_pct":0.13874375849708578,"other_pct":0.3113078691452025,"rss_kib":11904,"high_water_kib":11904,"write_bytes":0}

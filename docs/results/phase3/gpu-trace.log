@@ -1,0 +1,15 @@
+838275 13:17:23.341312 openat(AT_FDCWD, "/sys/class/drm/card1/device/gpu_busy_percent", O_RDONLY|O_CLOEXEC) = 7
+838275 13:17:24.334604 openat(AT_FDCWD, "/sys/class/drm/card1/device/gpu_busy_percent", O_RDONLY|O_CLOEXEC) = 813
+838275 13:17:25.340788 openat(AT_FDCWD, "/sys/class/drm/card1/device/gpu_busy_percent", O_RDONLY|O_CLOEXEC) = 813
+838276 13:17:25.602570 openat(AT_FDCWD, "/sys/class/drm/card1/device/pcie_bw", O_RDONLY|O_CLOEXEC) = -1 ENOENT (No such file or directory)
+838275 13:17:26.334558 openat(AT_FDCWD, "/sys/class/drm/card1/device/gpu_busy_percent", O_RDONLY|O_CLOEXEC) = 510
+838275 13:17:27.341617 openat(AT_FDCWD, "/sys/class/drm/card1/device/gpu_busy_percent", O_RDONLY|O_CLOEXEC) = 510
+838275 13:17:28.334732 openat(AT_FDCWD, "/sys/class/drm/card1/device/gpu_busy_percent", O_RDONLY|O_CLOEXEC) = 556
+838276 13:17:28.605928 openat(AT_FDCWD, "/sys/class/drm/card1/device/pcie_bw", O_RDONLY|O_CLOEXEC) = -1 ENOENT (No such file or directory)
+838275 13:17:29.342443 openat(AT_FDCWD, "/sys/class/drm/card1/device/gpu_busy_percent", O_RDONLY|O_CLOEXEC) = 556
+838275 13:17:30.336559 openat(AT_FDCWD, "/sys/class/drm/card1/device/gpu_busy_percent", O_RDONLY|O_CLOEXEC) = 564
+838275 13:17:31.343219 openat(AT_FDCWD, "/sys/class/drm/card1/device/gpu_busy_percent", O_RDONLY|O_CLOEXEC) = 564
+838276 13:17:31.510404 openat(AT_FDCWD, "/sys/class/drm/card1/device/pcie_bw", O_RDONLY|O_CLOEXEC) = -1 ENOENT (No such file or directory)
+838275 13:17:32.336844 openat(AT_FDCWD, "/sys/class/drm/card1/device/gpu_busy_percent", O_RDONLY|O_CLOEXEC) = 510
+838275 13:17:33.345797 openat(AT_FDCWD, "/sys/class/drm/card1/device/gpu_busy_percent", O_RDONLY|O_CLOEXEC) = 510
+838275 13:17:34.337773 openat(AT_FDCWD, "/sys/class/drm/card1/device/gpu_busy_percent", O_RDONLY|O_CLOEXEC) = 510
