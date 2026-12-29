@@ -1,0 +1,25 @@
+namespace probe
+
+@repr(C) @derive(Copy)
+struct PollFd { fd:i32,events:i16,revents:i16 }
+
+shareable extern service Wake {
+    fn open(value:u32,flags:i32)->i32 = "eventfd"
+    fn wait(mut p:PollFd,count:u64,timeout_ms:i32)->i32 = "poll"
+    fn signal(fd:i32,@ptr value:[u64],bytes:u64)->i64 = "write"
+    fn take(fd:i32,@ptr mut value:[u64],bytes:u64)->i64 = "read"
+}
+
+fn collect(fd:i32)->Sample needs {std.sys.Fs,std.sys.Stdio,Wake} {
+    let result=sample()
+    let one:Vec<u64>=[1]
+    let _=Wake.signal(fd,one,8)
+    result
+}
+
+fn received(fd:i32)->bool needs {Wake} {
+    let p=PollFd{fd:fd,events:1,revents:0}
+    let value:Vec<u64>=[0]
+    Wake.wait(mut p,1,2000)==1 && p.revents==1 &&
+        Wake.take(fd,mut value,8)==8 && value[0]==1
+}
