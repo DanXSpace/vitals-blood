@@ -3,7 +3,7 @@ namespace vitals
 @derive(Eq) struct Window {pid:u64,ws:u64,address:str,title:str,name:str}
 struct Process {
     pid:u64,start:u64,parent:u64,state:u64,name:str,user:str="",uid:u64=std.u64.MAX,
-    kernel:bool=false,ticks:u64,rss:u64,io:u64=std.u64.MAX,cpu:u64=std.u64.MAX,pss:u64=std.u64.MAX,
+    threads:u64=0,kernel:bool=false,ticks:u64,rss:u64,io:u64=std.u64.MAX,cpu:u64=std.u64.MAX,pss:u64=std.u64.MAX,
     app:bool=false,root:u64=0,members:u64=1,group:bool=false,partial:bool=false,actions:u64=0,
     windows:Vec<Window> = []
 }
@@ -63,7 +63,7 @@ fn parse_stat(pid:u64,data:[u8])->Option<Process>{
     }
     if start==0||end<start||end+2>=data.len()||decimal_field(data,0,start-1)!=pid{return .None}
     let at=end+4
-    let parent:u64=0;let ticks:u64=0;let born:u64=0;let pages:u64=0;let flags:u64=0
+    let threads:u64=0;let parent:u64=0;let ticks:u64=0;let born:u64=0;let pages:u64=0;let flags:u64=0
     for field_no in 4..25{
         if at<data.len()&&data[at]==45{at+=1}
         let first=at
@@ -83,11 +83,12 @@ fn parse_stat(pid:u64,data:[u8])->Option<Process>{
             if value>=std.u64.MAX-ticks{return .None}
             ticks+=value
         }
+        if field_no==20{threads=value}
         if field_no==22{born=value}
         if field_no==24{pages=value}
     }
     if pages>std.u64.MAX/4{return .None}
-    .Some(Process{pid,start:born,parent,state:data[end+2].to_u64(),name:std.text.from_utf8_slice(data[start..end]) ?? "?",ticks,rss:pages*4,kernel:(flags&2097152)!=0})
+    .Some(Process{pid,threads,start:born,parent,state:data[end+2].to_u64(),name:std.text.from_utf8_slice(data[start..end]) ?? "?",ticks,rss:pages*4,kernel:(flags&2097152)!=0})
 }
 fn owner(path:str)->u64 needs {Kernel}{
     let buf=Vec.filled<u64>(20,0)
@@ -180,7 +181,7 @@ fn group_tasks(mut rows:Vec<Process>,index:Map<u64,u64>,uid:u64,own_pid:u64){
     for i in 0..n{
         if !rows[i].app{continue}
         let g=rows[i].clone()
-        g.group=true;g.root=g.pid;g.members=0;g.rss=0;g.io=0;g.cpu=std.u64.MAX
+        g.group=true;g.root=g.pid;g.members=0;g.threads=0;g.rss=0;g.io=0;g.cpu=std.u64.MAX
         if !g.windows.is_empty()&&!g.windows[0].name.is_empty(){g.name=g.windows[0].name.clone()}
         groups.insert(g.pid,rows.len())
         rows.push(move g)
@@ -200,6 +201,7 @@ fn group_tasks(mut rows:Vec<Process>,index:Map<u64,u64>,uid:u64,own_pid:u64){
         rows[i].windows=move wins
         let cpu=rows[i].cpu;let io=rows[i].io;let rss=rows[i].rss
         rows[j].members+=1
+        rows[j].threads+=rows[i].threads
         if cpu==std.u64.MAX{rows[j].partial=true}
         else if rows[j].cpu==std.u64.MAX{rows[j].cpu=cpu}else{rows[j].cpu+=cpu}
         if io>=std.u64.MAX-rows[j].io{rows[j].io=std.u64.MAX}else{rows[j].io+=io}

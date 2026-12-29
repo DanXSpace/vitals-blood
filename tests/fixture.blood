@@ -62,6 +62,13 @@ fn fixture() needs {Desktop,Kernel,Ipc,std.sys.Fs,std.sys.Env,std.sys.Stdio} fai
         append_point(mut ctx,observation(t,trace))
         if !s.paused&&(s.mode==.Browse||s.mode==.Search){
             ctx.tasks=fixture_tasks(t)
+            ctx.scanned=sample(ctx,0,99)
+            apply_flows(mut ctx,FlowFrame{at:ctx.scanned,flows:[
+                Flow{network:true,key:"net:1:lan",label:"lan0",a:2048,b:1024},
+                Flow{network:true,key:"net",label:"All interfaces",a:4096,b:2048},
+                Flow{network:false,key:"disk:2:sda",label:"sda",a:8192,b:16384},
+                Flow{network:false,key:"disk",label:"All disks",a:16384,b:32768}
+            ]})
             rebuild(ctx,mut s)
             diagnose(ctx,mut s)
         }

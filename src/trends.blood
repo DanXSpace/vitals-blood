@@ -1,0 +1,92 @@
+namespace vitals
+
+// One slot per second. Absolute timestamps prevent gaps, suspension and
+// reused slots from being mistaken for fresh observations.
+@derive(Copy) struct Dot {at:u64=0,a:u64=std.u64.MAX,b:u64=std.u64.MAX}
+struct Trend {slots:Vec<Dot> = []}
+fn record_pair(mut t:Trend,d:Dot,span:u64){
+    if t.slots.is_empty(){t.slots=Vec.filled<Dot>(span+1,Dot{})}
+    t.slots[(d.at/1000)%t.slots.len()]=d
+}
+fn pair_at(t:Trend,stamp:u64,age:u64,step:u64)->Dot{
+    if t.slots.is_empty()||stamp<age*1000{return Dot{}}
+    let target=stamp-age*1000
+    let second=target/1000
+    let best=Dot{};let distance=step/2+81
+    for j in 0..(step/1000+3){
+        let slot=second+j
+        let offset=step/2000+1
+        if slot<offset{continue}
+        let d=t.slots[(slot-offset)%t.slots.len()]
+        let gap=hi(d.at,target)-lo(d.at,target)
+        if d.at>0&&gap<distance{best=d;distance=gap}
+    }
+    best
+}
+fn trend_plot(mut ops:Vec<Paint>,ctx:Live,t:Trend,at:u64,step:u64,span:u64,second:bool,x:u64,y:u64,w:u64,h:u64,color:u64)->u64{
+    let points=Vec.new<u64>()
+    let peak:u64=0;let valid=false
+    let n=hi(1,span)
+    for j in 0..=n{
+        let d=pair_at(t,at,graph_age(j,n,span),step)
+        let v=if second{d.b}else{d.a}
+        if v!=std.u64.MAX{peak=hi(peak,v);valid=true}
+        points.push(v)
+    }
+    for value in mut points{if value!=std.u64.MAX{value=scaled(value,hi(peak,1),100)}}
+    plot(mut ops,ctx,x,y,w,h,color,points,0)
+    if valid{peak}else{std.u64.MAX}
+}
+@derive(Copy) struct Watch {
+    dot:Dot=Dot{},threads:u64=0,state:u64=0,io:u64=std.u64.MAX,partial:bool=false,
+    pss:bool=false,members:u64=0,uid:u64=0,exited:bool=false
+}
+struct TaskTrace {pss:bool=false,id:Identity,last:u64=0,trend:Trend=Trend{}}
+fn observe_task(p:Process,stamp:u64)->Watch{
+    let pss=p.pss!=std.u64.MAX
+    Watch{dot:Dot{at:stamp,a:p.cpu,b:if pss{p.pss}else{p.rss}},threads:p.threads,
+        io:p.io,partial:p.partial,state:p.state,pss,members:p.members,uid:p.uid}
+}
+// Retain only a bounded working set of visible rows and the inspector.
+fn track(mut s:App,id:Identity,w:Watch)->u64{
+    let index=s.traces.len()
+    let oldest:u64=0
+    for j in 0..s.traces.len(){
+        if s.traces[j].id==id{index=j;break}
+        if s.traces[j].last<s.traces[oldest].last{oldest=j}
+    }
+    if index==s.traces.len(){
+        if index<128{s.traces.push(TaskTrace{id})}
+        else{index=oldest;s.traces[index]=TaskTrace{id}}
+    }
+    if w.dot.at>s.traces[index].last{
+        if s.traces[index].pss!=w.pss{s.traces[index].trend=Trend{}}
+        s.traces[index].pss=w.pss
+        s.traces[index].last=w.dot.at
+        record_pair(mut s.traces[index].trend,w.dot,60)
+    }
+    index
+}
+// Only read counters from newer deliveries. Actions and window choices
+// stay pinned to the inspected snapshot and are revalidated at dispatch.
+fn follow(mut s:App,lock:std.sync.Mutex<Delivery>)->bool{
+    let id=s.selected
+    let before=s.watch
+    if before.exited{return false}
+    let next=lock.with {mut d=>
+        let value=before
+        if d.scan&&d.scanned>before.dot.at{
+            value.exited=true
+            for p in d.tasks{
+                if p.pid==id.pid&&p.start==id.start&&p.group==(id.grouped==1)&&p.uid==before.uid{
+                    value=observe_task(p,d.scanned);break
+                }
+            }
+        }
+        value
+    }
+    if !next.exited&&next.dot.at==before.dot.at{return false}
+    s.watch=next
+    if !next.exited{let _=track(mut s,id,next)}
+    true
+}

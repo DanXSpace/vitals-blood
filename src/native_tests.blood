@@ -30,7 +30,7 @@ test "frozen view catches up without losing unseen samples"{
 test "a process name may contain a space and closing parenthesis"{
     let .Some(p)=parse_stat(42,"42 (new ) task) S 1 2 3 4 5 6 7 8 9 10 120 12 13 14 15 16 17 18 301 20 101 0") else{assert false;return}
     assert p.name=="new ) task"&&p.pid==42&&p.parent==1
-    assert p.start==301&&p.rss==404&&p.ticks==132
+    assert p.threads==17&&p.start==301&&p.rss==404&&p.ticks==132
     assert parse_stat(41,"42 (wrong) R 1") is .None
     assert parse_stat(42,"42 (partial) R 1") is .None
 }
@@ -190,4 +190,89 @@ test "detail reads preserve history, battery and core identity through hotplug"{
     assert acquire(mut ctx,lock)==0
     let pending=std.sync.Mutex.into_inner(move lock)
     assert pending.details
+}
+
+fn fake_task(pid:u64,parent:u64,born:u64)->Process{
+    Process{pid,parent,start:born,name:"task",state:83,ticks:20,rss:8192,uid:123,threads:2}
+}
+test "tree covers deep ancestry, broken parent chains and cycles once"{
+    let ctx=Live{}
+    for i in 1..301{ctx.tasks.push(fake_task(i,i-1,i))}
+    ctx.tasks.push(fake_task(302,303,310))
+    ctx.tasks.push(fake_task(303,302,310))
+    ctx.tasks.push(fake_task(304,306,311))
+    ctx.tasks.push(fake_task(306,999,313))
+    let s=create(parse_config(""))
+    s.tree=true;s.reverse=true
+    rebuild(ctx,mut s)
+    assert s.rows.len()==304
+    let ids=Map.new<u64,u64>()
+    for r in s.rows{
+        assert !ids.contains(r.identity.pid)
+        ids.insert(r.identity.pid,r.depth)
+    }
+    assert ids.get_cloned(300)==.Some(299)
+    assert ids.get_cloned(304)==.Some(0)
+    s.folds.insert(1,1)
+    rebuild(ctx,mut s)
+    assert s.rows.len()==5
+    ctx.tasks[0].start=2
+    rebuild(ctx,mut s)
+    assert s.rows.len()==304&&s.folds.is_empty()
+}
+test "inspector follows identity through sorting and never attaches to a reused PID"{
+    let s=create(parse_config(""))
+    s.selected=Identity{pid:10,start:1}
+    let p=fake_task(10,1,1)
+    s.watch=observe_task(p,1000)
+    p.cpu=534;p.threads=12;p.rss=9032
+    let lock=std.sync.Mutex.new(Delivery{scan:true,scanned:3000,tasks:[fake_task(9,1,1),p.clone()]})
+    assert follow(mut s,lock)
+    assert s.watch.dot.a==534&&s.watch.threads==12&&s.watch.dot.b==9032
+    assert !follow(mut s,lock)
+    lock.with {mut d=>d.scanned=5000;d.tasks[1].start=2;d.tasks[1].cpu=999}
+    assert follow(mut s,lock)&&s.watch.exited
+    assert s.watch.dot.a==534
+    let pending=std.sync.Mutex.into_inner(move lock)
+    assert pending.scan&&pending.tasks.len()==2
+}
+test "process history is bounded and gaps do not invent usage"{
+    let s=create(parse_config(""))
+    for i in 1..501{
+        let _=track(mut s,Identity{pid:i,start:1},Watch{dot:Dot{at:i*1000,a:i,b:42}})
+    }
+    assert s.traces.len()==128
+    let index=track(mut s,Identity{pid:500,start:1},Watch{dot:Dot{at:506000,a:900,b:18}})
+    let t=s.traces[index].trend
+    assert t.slots.len()==61
+    assert pair_at(t,506000,0,2000).a==900
+    assert pair_at(t,506000,3,2000).a==std.u64.MAX
+    assert pair_at(t,506000,6,2000).a==500
+    let other=track(mut s,Identity{pid:500,start:2},Watch{dot:Dot{at:507000,a:1,b:20}})
+    assert pair_at(s.traces[other].trend,507000,7,2000).a==std.u64.MAX
+}
+test "device queue coalesces rapid samples and retains both ends through rollover"{
+    let d=Delivery{}
+    for j in 1..=920{
+        for offset in [0u64,250,500,750]{
+            queue_flows(mut d,j*1000+offset,[Flow{network:true,key:"net",label:"All",a:j,b:offset}])
+        }
+    }
+    assert d.frames.len()==901
+    d.points.push(test_point(920750))
+    let lock=std.sync.Mutex.new(move d)
+    let ctx=Live{}
+    assert acquire(mut ctx,lock)==1
+    assert ctx.devices.len()==1
+    assert pair_at(ctx.devices[0].trend,920750,900,1000).a==20
+    assert pair_at(ctx.devices[0].trend,920750,0,1000).b==750
+    let _=std.sync.Mutex.into_inner(move lock)
+}
+test "device identity prevents history crossing hotplug or a renamed interface"{
+    let ctx=Live{}
+    apply_flows(mut ctx,FlowFrame{at:1000,flows:[Flow{network:false,key:"disk:1:sda",label:"sda",a:55,b:66}]})
+    apply_flows(mut ctx,FlowFrame{at:2000,flows:[Flow{network:false,key:"disk:2:sda",label:"sda",a:77,b:88}]})
+    assert ctx.devices.len()==1
+    assert pair_at(ctx.devices[0].trend,2000,1,1000).a==std.u64.MAX
+    assert pair_at(ctx.devices[0].trend,2000,0,1000).b==88
 }

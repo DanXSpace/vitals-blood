@@ -112,7 +112,25 @@ fn basic() needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,Kernel} fails {std.sy
     put("${sysbat}scope","System")?
     put("${sysbat}capacity","75")?
     put("${sysbat}status","Charging")?
+    put("${sysbat}power_now","12500000")?
     ctx.data=collect_metrics(mut c,18000)
+    assert ctx.data.battery.contains("12.5 W")
+    command(["rm","${sysbat}power_now".clone()])
+    put("${sysbat}current_now","-1500000")?
+    put("${sysbat}voltage_now","12000000")?
+    assert battery_mw("sys/class/power_supply/BAT1")==18000
+    let power="sys/class/powercap/intel-rapl:0/"
+    put("${power}name","package-0")?
+    put("${power}max_energy_range_uj","1000000000")?
+    put("${power}energy_uj","900000000")?
+    let pc=Counters{}
+    assert cpu_power(mut pc,1000)==std.u64.MAX
+    put("${power}energy_uj","20000000")?
+    assert cpu_power(mut pc,3000)==60000
+    command(["rm","${power}energy_uj".clone()])
+    assert cpu_power(mut pc,5000)==std.u64.MAX
+    put("${power}energy_uj","90000000")?
+    assert cpu_power(mut pc,7000)==std.u64.MAX
     assert reading(ctx,21,0)==2&&reading(ctx,22,0)==75&&page(ctx,22)[0].contains("Charging")
     command(["rm","${chip}temp2_input".clone()])
     command(["rm","${gpu}gpu_busy_percent".clone()])
@@ -165,9 +183,12 @@ fn basic() needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,Kernel} fails {std.sy
     ctx.data=collect_metrics(mut c,156000)
     assert reading(ctx,16,0)==std.u64.MAX
     put("${chip}name","k10temp")?
+    put("${chip}power1_input","42000000")?
     put("${chip}temp2_label","Package")?
     put("${chip}temp2_input","55000")?
+    command(["rm","${power}energy_uj".clone()])
     ctx.data=collect_metrics(mut c,158000)
+    assert std.text.join(page(ctx,0),"\n").contains("42.0 W")
     assert reading(ctx,6,0)==55&&reading(ctx,16,0)==std.u64.MAX
     assert std.text.join(page(ctx,5),"\n").contains("Package")
     let nvme="sys/class/hwmon/hwmon10/"

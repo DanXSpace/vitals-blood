@@ -29,6 +29,20 @@ fn session(move config:Config,face:u64,window:u64,mut screen:Screen,lock:std.syn
             let frozen=lock.with {mut d=>std.mem.replace(mut d.frozen,Metrics{})}
             if attach_details(mut ctx.data,frozen){dirty=true}
         }
+        if !app.hidden&&!app.paused&&app.mode==.Inspect{
+            if follow(mut app,lock){dirty=true}
+            if app.thread_view{
+                let changed=lock.with {mut d=>
+                    let ready=d.thread_ready
+                    if ready{
+                        app.thread_lines=std.mem.replace(mut d.thread_lines,[])
+                        d.thread_ready=false
+                    }
+                    ready
+                }
+                if changed{app.thread_ready=true;dirty=true}
+            }
+        }
         if !app.hidden&&!app.paused&&(app.mode==.Browse||app.mode==.Search){
             let update=acquire(mut ctx,lock)
             if update>0{
@@ -76,9 +90,15 @@ fn session(move config:Config,face:u64,window:u64,mut screen:Screen,lock:std.syn
             dirty=true
         }
         if e>=20000000000&&app.graph.w==0{continue}
+        let watched=thread_request(app)
         let prior=needs_details(app)
         let paused=app.paused
         if !handle(ctx,mut app,e){break}
+        let target=thread_request(app)
+        if watched!=target{
+            lock.with {mut d=>d.target=target;d.thread_ready=false;d.thread_lines.clear()}
+            wake(control)
+        }
         let details=needs_details(app)
         if prior!=details||paused!=app.paused{
             lock.with {mut d=>

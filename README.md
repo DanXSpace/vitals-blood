@@ -36,6 +36,20 @@ For a desktop entry and package-managed upgrades, follow the [local Arch packagi
 2. Press `Esc`, then `2` to open Processes. Press `/`, type `workspace:3 cpu:>10`, and press `Enter` to find tasks using more than 10% of a core on workspace 3.
 3. Press `G` to switch between applications and individual processes. Select a row with `J` or `K` and press `Enter` to inspect it. If several windows match, select one with `H` or `L` and press `F` to focus it.
 
+### Follow a process
+
+On Processes (`2`), press `V` for a system-wide process tree. Use `H` to fold a branch or move to its parent and `L` to expand it. Sorting orders siblings. Filters hide nonmatching rows, so a matching child can appear as a root. Press `V` again to restore the previous list.
+
+On wider tiles, the CPU and memory columns show the last minute of activity for visible rows. Each graph scales to its own peak. Vitals keeps up to 128 recent process or group histories, so a newly visible task can start with an empty graph.
+
+Press `Enter` to follow a selection through ranking changes. The inspector updates CPU, memory, disk I/O, thread count and elapsed runtime. Groups show the leader’s runtime. For a single process, press `U` to see up to 512 readable threads sorted by cumulative CPU time. Scroll with `J` and `K`. Press `Space` to freeze or resume and `Esc` to return. Process actions stay tied to the original selection. If the PID is reused, the inspector stops following it.
+
+### Find a busy disk or network interface
+
+Press `3` for Network or `4` for Storage. Use `N` and `B` or click Next and Prev to cycle between totals and individual devices. Network and Storage remember separate selections. Hover or use the arrow keys to inspect both directions at the same time. Each graph has its own scale and peak. Press `9` for the storage capacity graph.
+
+The graphs keep up to one reading per second for the configured history window. Up to 32 interfaces and 32 physical disks have individual histories. Totals include all eligible devices. Device replacement starts a new history.
+
 ## Keyboard reference
 
 | Keys | Action |
@@ -45,6 +59,9 @@ For a desktop entry and package-managed upgrades, follow the [local Arch packagi
 | `0` · `[` · `]` | Show 60 seconds, 5 minutes or 15 minutes |
 | `I` · `D` | Inspect or dismiss the leading Overview warning |
 | `W` · `G` | Choose a workspace or toggle process grouping |
+| `V` · `H` · `L` | Toggle the process tree, fold or expand a branch |
+| `Enter` · `U` | Inspect the selection, then open the thread list for an individual process |
+| `B` · `N` | Previous or next device on Network and Storage |
 | `S` · `R` | Cycle the sort column or reverse its order |
 | `L` · `H` · `E` | Expand, collapse, or open members from group inspection |
 | `?` · `Q` | Show help or quit outside text entry |
@@ -60,6 +77,8 @@ Outside confirmation, `Y` copies the PID, `A` copies the command and `O` opens t
 System CPU spans all logical processors. A process using two cores reads 200%. Memory used equals total less available. P denotes proportional memory. An asterisk marks summed resident memory, which can count shared pages more than once. Small groups get a bounded attempt at proportional readings. A ≥ prefix marks a lower bound when some group members lack a compatible CPU sample. Workspace totals exclude groups shared between workspaces. Filtering shows their full usage. Mapping relies on window ownership and same-user ancestry, so detached workers may remain unassigned. Missing or unprimed readings show a dash. A history gap can mean sleep or a hidden tile.
 
 Vitals reads per-core clock speeds and temperatures without alert limits when you open CPU details or Sensors, and once when you pause. CPU and GPU temperatures and sensors with alert limits stay active on Overview.
+
+CPU details (`6`) show power from readable Linux package energy counters or a supported CPU hardware monitor. Energy readings need two samples. A dash means the reading isn’t available. The battery status includes wattage when the system battery reports power or both voltage and current. Charging and discharging use the reported status. Vitals runs without elevated privileges.
 
 Activity defaults to one second. Processes and sensors refresh every two seconds, battery every five and mounts every thirty. Desktop events can prompt earlier scans. Hidden views slow to fifteen seconds. Without Hyprland, core metrics work and desktop attribution is unavailable.
 

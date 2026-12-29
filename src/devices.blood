@@ -1,0 +1,94 @@
+namespace vitals
+
+struct Flow {network:bool,key:str,label:str,a:u64,b:u64}
+struct FlowFrame {at:u64,flows:Vec<Flow>}
+struct Device {network:bool,key:str,label:str,trend:Trend=Trend{}}
+
+// Coalesce subsecond polls only for the per-device plots. A paused
+// display can catch up without retaining an unbounded queue of frames.
+fn queue_flows(mut d:Delivery,at:u64,move flows:Vec<Flow>){
+    let n=d.frames.len()
+    let frame=FlowFrame{at,flows:move flows}
+    if n>0{
+        let last=(d.frame_head+n-1)%n
+        if d.frames[last].at/1000==at/1000{d.frames[last]=move frame;return}
+    }
+    if n<901{d.frames.push(move frame)}
+    else{d.frames[d.frame_head]=move frame;d.frame_head=(d.frame_head+1)%901}
+}
+fn apply_flows(mut ctx:Live,frame:FlowFrame){
+    let devices=Vec.with_capacity<Device>(frame.flows.len())
+    for f in frame.flows{
+        let dev=Device{network:f.network,key:f.key.clone(),label:f.label.clone()}
+        for old in mut ctx.devices{
+            if old.key==f.key{dev.trend=std.mem.replace(mut old.trend,Trend{});break}
+        }
+        record_pair(mut dev.trend,Dot{at:frame.at,a:f.a,b:f.b},ctx.span/1000)
+        devices.push(move dev)
+    }
+    ctx.devices=move devices
+}
+fn device_index(ctx:Live,s:App)->u64{
+    let net=s.page==2
+    let key=if net{s.net_key.clone()}else{s.disk_key.clone()}
+    let all=ctx.devices.len()
+    for j in 0..ctx.devices.len(){
+        let d=ctx.devices[j]
+        if d.network!=net{continue}
+        if d.key==key{return j}
+        if d.key=="net"||d.key=="disk"{all=j}
+    }
+    all
+}
+fn cycle_device(ctx:Live,mut s:App,forward:bool){
+    let n=ctx.devices.len()
+    let at=device_index(ctx,s)
+    for j in 1..=n{
+        let i=if forward{(at+j)%n}else{(at+n-j)%n}
+        if ctx.devices[i].network!=(s.page==2){continue}
+        if s.page==2{s.net_key=ctx.devices[i].key.clone()}else{s.disk_key=ctx.devices[i].key.clone()}
+        s.cursor=0;s.scroll=0
+        break
+    }
+}
+fn device_panel(mut ops:Vec<Paint>,ctx:Live,mut s:App,y:u64)->u64 needs {Desktop}{
+    let i=device_index(ctx,s)
+    let w=s.w
+    button(mut ops,ctx,mut s,14,y,7,"< Back",27)
+    if i>=ctx.devices.len(){return y+30}
+    let d=ctx.devices[i]
+    if d.network{s.net_key=d.key.clone()}else{s.disk_key=d.key.clone()}
+    button(mut ops,ctx,mut s,w-139,y,7,"B Prev",98)
+    button(mut ops,ctx,mut s,w-73,y,7,"N Next",110)
+    let top=y+26
+    if w<405{text(mut ops,ctx,14,top,13,1,clip(d.label,(w-28)/9));top+=23}
+    else{text(mut ops,ctx,92,y,14,1,clip(d.label,(w-240)/9))}
+    let at=sample(ctx,0,99)
+    let step=hi(1000,ctx.period)
+    let value=pair_at(d.trend,at,s.cursor,step)
+    let h=lo(100,sub(s.h,top+170)/2)
+    let span=w-31
+    let start=top
+    for j in 0..2{
+        let label=if d.network{if j==0{"RX"}else{"TX"}}else if j==0{"Read"}else{"Write"}
+        let v=if j==0{value.a}else{value.b}
+        let color:u64=if j==0{6}else{3}
+        text(mut ops,ctx,15,top,13,color,"$label   ${rate(v)}")
+        if h>=24{
+            let peak=trend_plot(mut ops,ctx,d.trend,at,step,s.range,j==1,15,top+9,span,h,color)
+            if w>=410{text(mut ops,ctx,w-185,top,12,11,"Peak  ${rate(peak)}")}
+            let x=15+((s.range-s.cursor)*span+s.range/2)/s.range
+            box(mut ops,ctx,x,top+9,1,h,11)
+            top+=h+12
+        }
+        top+=23
+    }
+    if h>=24{
+        s.graph=Hit{x:15,y:start+8,w:span+1,h:top-start-28,event:0}
+        text(mut ops,ctx,15,top,12,11,"-${s.range}s")
+        text(mut ops,ctx,w-70,top,12,11,if s.cursor==0{"Now"}else{"-${s.cursor}s"})
+        if w>=490{text(mut ops,ctx,110,top,12,11,"Left / right  Inspect · Space  Pause")}
+        top+=30
+    }
+    top+8
+}

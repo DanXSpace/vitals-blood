@@ -1,10 +1,14 @@
 namespace vitals
 @derive(Copy,Eq) enum Mode { Browse, Search, Inspect, Confirm, Help }
 @derive(Copy,Eq) struct Identity { pid:u64=0, start:u64=0, grouped:u64=0 }
-struct Row { index:u64, weight:u64, name:str, identity:Identity, depth:u64=0 }
+struct Row { branch:bool=false, folded:bool=false, index:u64, weight:u64, name:str, identity:Identity, depth:u64=0 }
 struct Space { id:u64, kb:u64=0, cpu:u64=std.u64.MAX, partial_cpu:bool=false, shared:u64=0, rss:bool=false, incomplete:bool=false }
 @derive(Copy) struct Hit {x:u64,y:u64,w:u64,h:u64,event:u64}
 struct App {
+    thread_view:bool=false,thread_scroll:u64=0,thread_lines:Vec<ThreadRow> = [],thread_ready:bool=false,
+    net_key:str="net",disk_key:str="disk",
+    traces:Vec<TaskTrace> = [],watch:Watch=Watch{},
+    tree:bool=false,folds:Map<u64,u64> = Map.new<u64,u64>()
     back_cursor:u64=0, back_scroll:u64=0, back_range:u64=60
     transition:u64=0, lost:bool=false, rendered:bool=false, back_page:u64=0
     config:Config, mode:Mode=Mode.Browse, page:u64=0, previous:u64=0
@@ -117,7 +121,7 @@ fn rebuild(ctx:Live,mut s:App)  {
         let group=field(ctx,i,11)==1
         if group {add_space(ctx,mut s.spaces,i)}
         if s.invalid||!window_in(ctx,i,s.workspace){continue}
-        if s.config.grouped {if !group && field(ctx,i,10)!=0{continue}}else if group{continue}
+        if s.config.grouped&&!s.tree {if !group && field(ctx,i,10)!=0{continue}}else if group{continue}
         let name=if need_names{label(ctx,i,0,0)}else{""}
         if !s.query.is_empty()&&!match_filter(ctx,i,name,terms){continue}
         rows.push(row(ctx,i,sort,move name))
@@ -131,12 +135,14 @@ fn rebuild(ctx:Live,mut s:App)  {
     })
     s.rows.clear()
     s.selected_row=0
+    if s.tree{order_tree(ctx,mut s,move rows)}else{
     for r in move rows{
         let id=r.identity
         s.rows.push(move r)
         if id.grouped==1 && id==s.expanded {
             append_members(ctx,mut s,id.pid)
         }
+    }
     }
     if !s.lost && s.selected.pid==0 && !s.rows.is_empty(){s.selected=s.rows[0].identity}
     for k in 0..s.rows.len() {if s.rows[k].identity==s.selected{s.selected_row=k;return}}
@@ -218,5 +224,48 @@ fn append_members(ctx:Live,mut s:App,root:u64) {
         member.depth=d+1
         s.rows.push(move member)
         if d<65 {d+=1;parent[d]=members[j].pid;cursor[d]=0}
+    }
+}
+
+// Link sorted siblings, then walk iteratively. Missing or newer parents
+// become roots. Break cycles before applying folds, even in racing scans.
+fn order_tree(ctx:Live,mut s:App,move rows:Vec<Row>){
+    let n=rows.len()
+    let ids=Map.with_capacity<u64,u64>(n)
+    let parent=Vec.filled<u64>(n,n)
+    let first=Vec.filled<u64>(n+1,n)
+    let next=Vec.filled<u64>(n,n)
+    let seen=Vec.filled<u64>(n,n)
+    for j in 0..n{ids.insert(rows[j].identity.pid,j)}
+    for j in 0..n{
+        let p=ids.get_cloned(field(ctx,rows[j].index,9)) ?? n
+        if p<n&&rows[p].identity.start<=rows[j].identity.start{parent[j]=p}
+    }
+    for j in 0..n{
+        let at=j
+        while at<n&&seen[at]==n{seen[at]=j;at=parent[at]}
+        if at<n&&seen[at]==j{parent[at]=n}
+    }
+    for j in 0..n{
+        let i=n-1-j
+        next[i]=first[parent[i]]
+        first[parent[i]]=i
+    }
+    let folds=Map.new<u64,u64>()
+    for j in 0..n{
+        let id=rows[j].identity
+        rows[j].branch=first[j]!=n
+        if rows[j].branch&&s.folds.get_cloned(id.pid)==.Some(id.start){
+            rows[j].folded=true;folds.insert(id.pid,id.start)
+        }
+    }
+    s.folds=move folds
+    let at=first[n];let depth:u64=0
+    while at<n{
+        rows[at].depth=depth
+        s.rows.push(rows[at].clone())
+        if first[at]!=n&&!rows[at].folded{at=first[at];depth+=1;continue}
+        while at<n&&next[at]==n{at=parent[at];depth=sub(depth,1)}
+        if at<n{at=next[at]}
     }
 }

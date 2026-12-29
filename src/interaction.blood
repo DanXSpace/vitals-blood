@@ -16,6 +16,8 @@ fn open_inspection(ctx:Live,mut s:App) needs {Desktop,Kernel,std.sys.Fs,std.sys.
     pick(mut s,k)
     let i=s.rows[k].index
     s.mode=.Inspect
+    s.watch=observe_task(ctx.tasks[i],ctx.scanned)
+    let _=track(mut s,s.selected,s.watch)
     s.destination=0
     for j in 0..field(ctx,i,5){
         if proc_field(ctx,i,6,j)==s.workspace{s.destination=j;break}
@@ -34,13 +36,28 @@ fn inspection_event(ctx:Live,mut s:App,e:u64) needs {Desktop,Kernel,std.sys.Fs,s
         if e==121 {s.mode=.Inspect;operate(ctx,mut s,i,s.action)}
         return
     }
+    if s.thread_view{
+        if e==27||e==117{s.thread_view=false;s.thread_lines.clear()}
+        if e==106||e==129||e==135{s.thread_scroll+=1}
+        if e==107||e==128||e==134{s.thread_scroll=sub(s.thread_scroll,1)}
+        if e==132{s.thread_scroll=sub(s.thread_scroll,hi(1,sub(s.h,180)/24))}
+        if e==133{s.thread_scroll+=hi(1,sub(s.h,180)/24)}
+        if e==32{s.paused=!s.paused}
+        return
+    }
     if e==27 {s.mode=.Browse;return}
+    if e==117&&s.selected.grouped==0&&!s.watch.exited{
+        if s.paused{s.message="Resume to load threads";return}
+        s.thread_view=true;s.thread_ready=false;s.thread_scroll=0;return
+    }
     if e==101 && field(ctx,i,11)==1 {
         s.expanded=s.rows[s.selected_row].identity
         s.mode=.Browse
         rebuild(ctx,mut s)
         return
     }
+    if e==32{s.paused=!s.paused;return}
+    if s.watch.exited{s.message="Process exited or no longer visible";return}
     let n=field(ctx,i,5)
     if n>0{
         if e==130 || e==104 {s.destination=(s.destination+n-1)%n}
@@ -130,6 +147,9 @@ fn handle(ctx:Live,mut s:App,event:u64)->bool needs {Desktop,Kernel,std.sys.Fs,s
         return true
     }
     if s.page>=2 {
+        if (s.page==2||s.page==3)&&(e==110||e==98){
+            cycle_device(ctx,mut s,e==110);return true
+        }
         if down{s.scroll+=step}
         if up{s.scroll=sub(s.scroll,step)}
         if e==130||e==104{s.cursor=lo(s.cursor+1,s.range)}
@@ -156,7 +176,11 @@ fn handle(ctx:Live,mut s:App,event:u64)->bool needs {Desktop,Kernel,std.sys.Fs,s
         }else if e-500<s.spaces.len() && s.spaces[e-500].id!=s.workspace {ws=s.spaces[e-500].id}
         s.workspace=ws;reset_list(ctx,mut s);return true
     }
-    if e==103 {s.config.grouped=!s.config.grouped;s.expanded=Identity{};reset_list(ctx,mut s);return true}
+    if e==118{
+        s.tree=!s.tree;s.expanded=Identity{}
+        reset_list(ctx,mut s);return true
+    }
+    if e==103 {s.tree=false;s.config.grouped=!s.config.grouped;s.expanded=Identity{};reset_list(ctx,mut s);return true}
     if e==114{e=300+s.config.sort}
     if e==115||e>=300&&e<304{
         let key=if e==115{(s.config.sort+1)%4}else{e-300}
@@ -166,7 +190,10 @@ fn handle(ctx:Live,mut s:App,event:u64)->bool needs {Desktop,Kernel,std.sys.Fs,s
     if s.rows.is_empty(){return true}
     if down {pick(mut s,lo(s.rows.len()-1,s.selected_row+step))}
     if up {pick(mut s,sub(s.selected_row,step))}
-    if e>=20000 {pick(mut s,e-20000);e=if s.expanded==s.selected{104}else{108}}
+    if e>=5000000 {
+        pick(mut s,e-5000000)
+        e=if s.tree{if s.rows[s.selected_row].folded{108}else{104}}else if s.expanded==s.selected{104}else{108}
+    }
     if e>=1000 {pick(mut s,e-1000);e=13}
     if s.lost {s.message="Select a process first";return true}
     if e==13||e==102{
@@ -178,6 +205,17 @@ fn handle(ctx:Live,mut s:App,event:u64)->bool needs {Desktop,Kernel,std.sys.Fs,s
     }
     if e==108||e==131||e==104||e==130{
         let k=s.selected_row
+        if s.tree{
+            let id=s.rows[k].identity
+            if e==108||e==131{let _=s.folds.remove(id.pid)}
+            else if s.rows[k].branch&&!s.rows[k].folded{s.folds.insert(id.pid,id.start)}
+            else{
+                let j=k
+                while j>0&&s.rows[j].depth>=s.rows[k].depth{j-=1}
+                if s.rows[j].depth<s.rows[k].depth{pick(mut s,j)}
+            }
+            rebuild(ctx,mut s);return true
+        }
         if (e==108||e==131)&&s.rows[k].identity.grouped==1{s.expanded=s.rows[k].identity}
         else{s.expanded=Identity{}}
         rebuild(ctx,mut s)
@@ -212,7 +250,10 @@ fn draw(mut ops:Vec<Paint>,ctx:Live,mut s:App) needs {Desktop,Kernel,std.sys.Fs,
     box(mut ops,ctx,14,y,w-28,1,8)
     if !s.message.is_empty(){text(mut ops,ctx,14,y+23,12,5,clip(s.message,(w-26)/8))}
     else if s.mode==.Search{text(mut ops,ctx,14,y+23,12,11,clip("Enter apply · Esc clear · cpu:>10 mem:>1GiB user:alex workspace:3 state:sleeping",(w-25)/8))}
-    else if s.mode==.Inspect||s.mode==.Confirm{text(mut ops,ctx,14,y+23,12,11,"Esc  Back · Frozen snapshot")}
+    else if s.mode==.Inspect||s.mode==.Confirm{
+        let hint=if s.mode==.Confirm{"Esc  Cancel"}else if s.watch.exited{"Esc  Back"}else if s.paused{"Esc  Back · Space  Resume"}else{"Esc  Back · Space  Pause"}
+        text(mut ops,ctx,14,y+23,12,11,hint)
+    }
     else{
         let cpu=temp(metric(ctx,6))
         let rx=rate(metric(ctx,4))

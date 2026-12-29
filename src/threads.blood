@@ -1,0 +1,51 @@
+namespace vitals
+
+@derive(Copy,Eq) struct ThreadTarget {pid:u64=0,start:u64=0,uid:u64=0}
+struct ThreadRow {tid:u64,name:str,state:u64,ticks:u64}
+fn thread_request(s:App)->ThreadTarget{
+    if !s.thread_view||s.paused||s.mode!=.Inspect{return ThreadTarget{}}
+    ThreadTarget{pid:s.selected.pid,start:s.selected.start,uid:s.watch.uid}
+}
+fn read_threads(target:ThreadTarget)->Vec<ThreadRow> needs {Kernel,std.sys.Fs}{
+    let root="/proc/${target.pid}"
+    let .Some(p)=parse_stat(target.pid,file("$root/stat")) else{return []}
+    p.uid=owner(root)
+    if p.start!=target.start||p.uid!=target.uid{return []}
+    let rows=Vec.new<ThreadRow>()
+    for name in entries("$root/task"){
+        if rows.len()>=512{break}
+        let tid=number(name)
+        if tid==0||tid>4194304{continue}
+        let .Some(t)=parse_stat(tid,file("$root/task/$name/stat")) else{continue}
+        rows.push(ThreadRow{tid,name:move t.name,state:t.state,ticks:t.ticks})
+    }
+    if !same_task(p){return []}
+    rows.sort_by(|a:ThreadRow,b:ThreadRow|->std.Ordering{
+        if a.ticks>b.ticks||a.ticks==b.ticks&&a.tid<b.tid{.Less}
+        else if a.tid==b.tid{.Equal}else{.Greater}
+    })
+    rows
+}
+fn thread_panel(mut ops:Vec<Paint>,ctx:Live,mut s:App) needs {Desktop}{
+    let n=s.thread_lines.len()
+    let visible=hi(1,sub(s.h,175)/24)
+    s.thread_scroll=lo(s.thread_scroll,sub(n,visible))
+    let heading=if s.watch.exited{"Process no longer visible"}else if !s.thread_ready{"Reading threads…"}
+        else if n==0{"Threads unavailable"}else{"Threads  $n shown   ·   J / K scroll"}
+    text(mut ops,ctx,14,101,13,11,clip(heading,(s.w-24)/8))
+    if s.watch.exited||n==0{return}
+    let wide=s.w>=480
+    text(mut ops,ctx,14,126,12,7,"TID")
+    text(mut ops,ctx,88,126,12,7,"CPU time")
+    if wide{text(mut ops,ctx,203,126,12,7,"State")}
+    let x:u64=if wide{319}else{176}
+    text(mut ops,ctx,x,126,12,7,"Name")
+    for j in 0..lo(visible,n-s.thread_scroll){
+        let row=s.thread_lines[j+s.thread_scroll]
+        let y=150+j*24
+        text(mut ops,ctx,14,y,12,1,"${row.tid}")
+        text(mut ops,ctx,88,y,12,2,"${row.ticks/100}.${row.ticks/10%10}s")
+        if wide{text(mut ops,ctx,203,y,12,11,process_state(row.state))}
+        text(mut ops,ctx,x,y,12,1,clip(row.name,sub(s.w,x+12)/8))
+    }
+}

@@ -5,7 +5,7 @@ fn verify()->u8 needs {Kernel,Ipc,std.sys.Env,std.sys.Fs,std.sys.Stdio} fails {s
         let d=empty_metrics()
         battery(mut d)
         std.sys.Stdio.write_out("ACPI [${d.battery}]\n")?
-        return if d.values[22]==62&&d.battery.contains("Discharging"){0}else{1}
+        return if d.values[22]==62&&d.battery.contains("Discharging")&&d.battery.contains("5.0 W"){0}else{1}
     }
     let handles=Handles{}
     defer clear_handles(mut handles)

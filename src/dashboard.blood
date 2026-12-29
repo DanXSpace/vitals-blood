@@ -105,12 +105,13 @@ fn rows(mut ops:Vec<Paint>,ctx:Live,mut s:App,y:u64) needs {Desktop} {
     let end=if wide{s.w-290}else{s.w-14}
     let workspace=if s.workspace==0{"All"}else{"WS ${s.workspace}"}
     let sort=s.config.sort
-    let group=if s.config.grouped{"Apps"}else{"Raw"}
-    button(mut ops,ctx,mut s,14,y,7,group,103)
+    let group=if s.tree{"Tree"}else if s.config.grouped{"Apps"}else{"Raw"}
+    button(mut ops,ctx,mut s,14,y,7,group,if s.tree{118}else{103})
+    if end>452&&!s.tree{button(mut ops,ctx,mut s,354,y,11,"V Tree",118)}
     button(mut ops,ctx,mut s,74,y,7,workspace,119)
     button(mut ops,ctx,mut s,148,y,11,"/ Find",47)
     if end>360 {button(mut ops,ctx,mut s,230,y,11,"Sort ${if sort==3{"Name"}else if sort==2{"I/O"}else{title(sort)}}",115)}
-    if end>535 {text(mut ops,ctx,end-140,y,12,11,"${s.rows.len()} entries")}
+    if end>575 {text(mut ops,ctx,end-140,y,12,11,"${s.rows.len()} entries")}
     let start=y+30
     if s.mode==.Search||!s.query.is_empty(){
         text(mut ops,ctx,14,start,13,if s.invalid{9}else{1},clip("/ ${s.query} ${if s.mode==.Search{"_"}else{""}}",(end-18)/8))
@@ -119,9 +120,14 @@ fn rows(mut ops:Vec<Paint>,ctx:Live,mut s:App,y:u64) needs {Desktop} {
     if s.invalid {text(mut ops,ctx,14,start,13,9,"Check filter units or syntax");return}
     let show_ws=end>386
     let show_io=end>596
-    let mem_x=end-if show_io{272}else if show_ws{170}else{88}
-    let cpu_x=sub(mem_x,84)
-    button(mut ops,ctx,mut s,14,start,11,if s.config.grouped{"Application"}else{"Process"},303)
+    let sparks=s.page==1&&end>=680
+    let extra:u64=if sparks{78}else{0}
+    let mem_x=end-extra-if show_io{272}else if show_ws{170}else{88}
+    let cpu_x=sub(mem_x,84+extra)
+    let pid_column=s.tree&&cpu_x>=290
+    let name_end=if pid_column{cpu_x-92}else{cpu_x}
+    if pid_column{text(mut ops,ctx,name_end,start,13,11,"PID")}
+    button(mut ops,ctx,mut s,14,start,11,if s.config.grouped&&!s.tree{"Application"}else{"Process"},303)
     button(mut ops,ctx,mut s,cpu_x,start,11,"CPU",300)
     button(mut ops,ctx,mut s,mem_x,start,11,"Memory",301)
     if show_io {button(mut ops,ctx,mut s,end-170,start,11,"Disk/s",302)}
@@ -141,21 +147,27 @@ fn rows(mut ops:Vec<Paint>,ctx:Live,mut s:App,y:u64) needs {Desktop} {
             box(mut ops,ctx,11,yy-20,end-9,29,18)
             box(mut ops,ctx,11,yy-20,3,29,7)
         }
-        let indent=lo(sub(cpu_x,96),10*s.rows[k].depth)
+        let indent=lo(sub(name_end,96),10*s.rows[k].depth)
         let grouped=field(ctx,i,11)==1
-        let glyph=if grouped {if s.expanded==s.rows[k].identity{"-"}else{"+"}}else if indent>0{"└"}else{"·"}
+        let glyph=if s.tree&&s.rows[k].branch{if s.rows[k].folded{"+"}else{"−"}}else if grouped {if s.expanded==s.rows[k].identity{"-"}else{"+"}}else if indent>0{"└"}else{"·"}
         text(mut ops,ctx,18+indent,yy,14,7,glyph)
         let left=if grouped{55u64}else{34+indent}
         if grouped {icon(mut ops,ctx,34,sub(yy,13),16,7,label(ctx,i,4,0))}
         ensure_name(ctx,mut s.rows[k])
-        text(mut ops,ctx,left,yy,14,1,clip(s.rows[k].name,sub(cpu_x,left+6)/9))
+        text(mut ops,ctx,left,yy,14,1,clip(s.rows[k].name,sub(name_end,left+6)/9))
+        if pid_column{text(mut ops,ctx,name_end,yy,13,11,"${s.rows[k].identity.pid}")}
         text(mut ops,ctx,cpu_x,yy,13,2,process_usage(ctx,i))
+        if sparks{
+            let slot=track(mut s,s.rows[k].identity,observe_task(ctx.tasks[i],ctx.scanned))
+            let _=trend_plot(mut ops,ctx,s.traces[slot].trend,ctx.scanned,2000,60,false,cpu_x+76,yy-15,68,18,2)
+            let _=trend_plot(mut ops,ctx,s.traces[slot].trend,ctx.scanned,2000,60,true,mem_x+103,yy-15,66,18,3)
+        }
         let mark=if field(ctx,i,12)==1{" P"}else if grouped{" *"}else{""}
         text(mut ops,ctx,mem_x,yy,13,3,"${size(field(ctx,i,1))}$mark")
         if show_io {text(mut ops,ctx,end-170,yy,13,6,size(field(ctx,i,2)))}
         if show_ws {text(mut ops,ctx,end-60,yy,13,1,ws_label(ctx,i))}
-        tap(mut s,12,yy-20,22,30,20000+k)
-        tap(mut s,34,yy-20,end-34,30,1000+k)
+        tap(mut s,12,yy-20,end-12,30,1000+k)
+        if grouped||s.tree&&s.rows[k].branch{tap(mut s,12+indent,yy-20,22,30,5000000+k)}
     }
     if wide {
         let x=s.w-250

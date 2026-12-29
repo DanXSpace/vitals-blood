@@ -31,6 +31,7 @@ fn scan(mut ctx:Live,mut h:Handles,mut old:Previous) needs {Kernel,Ipc,std.sys.E
     ctx.tasks=scan_tasks(socket_path(),mut h,mut old,now(7))
 }
 fn actions() needs {Child,Kernel,Ipc,Desktop,std.sys.Env,std.sys.Fs}{
+    verify_threads()
     let h=Handles{}
     defer clear_handles(mut h)
     let old=Previous{}
@@ -205,4 +206,18 @@ pub fn main() fails {std.sys.IoError}{
         assert socket_path()=="./hypr/test/.socket.sock"
         if std.os.args()[0]=="actions"{actions()}else{ipc_test()?}
     }
+}
+fn verify_threads() needs {Kernel,std.sys.Fs}{
+    let pid=Kernel.pid().to_u64()
+    let .Some(p)=parse_stat(pid,file("/proc/$pid/stat")) else{assert false;return}
+    let target=ThreadTarget{pid,start:p.start,uid:Kernel.uid().to_u64()}
+    let rows=read_threads(target)
+    assert !rows.is_empty()
+    let found=false
+    for row in rows{if row.tid==pid{found=true}}
+    assert found
+    target.start+=1
+    assert read_threads(target).is_empty()
+    target.start=p.start;target.uid+=1
+    assert read_threads(target).is_empty()
 }

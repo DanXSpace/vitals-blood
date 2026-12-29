@@ -11,6 +11,21 @@ fn simulate(dir:str,events:str,w:u64,h:u64,options:Vec<str>)->Vec<str> needs {st
 
 fn workflows(dir:str) needs {std.sys.Fs,std.sys.Process,std.sys.Stdio} fails {std.sys.IoError}{
     let frames=Vec.new<str>()
+    frames=simulate(dir,"50,118,104,108,106,104,108,13",1040,720,["TREE=1"])
+    assert frames[2].contains("Child")&&!frames[3].contains("Child")&&frames[4].contains("Child")
+    assert !frames[6].contains("Child")&&frames[7].contains("Child")
+    assert frames[8].contains("threads")&&frames[8].contains("Memory · 60s")
+    frames=simulate(dir,"103,13,117,116,120,121,32,32,27,27",1040,720,[])
+    assert frames[3].contains("Reading threads")
+    assert frames[7].contains("Frozen")&&frames[8].contains("Live")
+    assert frames[9].contains("Runtime")
+    assert !std.text.join(frames,"").contains("Sent ")
+    frames=simulate(dir,"51,110,98,52,110,51,110,52",1040,720,[])
+    assert frames[1].contains("All interfaces")&&frames[2].contains("lan0")&&frames[2].contains("RX   2 KiB/s")
+    assert frames[3].contains("All interfaces")&&frames[4].contains("All disks")
+    assert frames[5].contains("Read   8 KiB/s")&&frames[5].contains("Write   16 KiB/s")
+    assert frames[7].contains("lan0")&&frames[8].contains("sda")
+    std.sys.Stdio.eprintln("PASS nested process tree, inspector and independent network and disk selections")
     frames=simulate(dir,"13,131,102,27,103,13,116,27,120,121",1040,720,[])
     assert frames[0].contains("Browser")
     assert frames[1].contains("Window 1/2")
@@ -218,7 +233,7 @@ fn workflows(dir:str) needs {std.sys.Fs,std.sys.Process,std.sys.Stdio} fails {st
     frames=simulate(dir,"47,136,13",1040,720,["VITALS_TEST_QUERY=state:sleping"])
     assert frames[3].contains("Check filter units or syntax")
     frames=simulate(dir,"51,130,10006500025,27",1040,720,[])
-    assert frames[4].contains("-1s  0 KiB/s")
+    assert frames[4].contains("-1s")&&frames[4].contains("RX   4 KiB/s")&&frames[4].contains("TX   2 KiB/s")
     std.sys.Stdio.eprintln("PASS initial identity after sort, invalid process state and return to graph position")
     std.sys.Fs.make_dir_all("$dir/vitals-blood")?
     std.sys.write_text("$dir/vitals-blood/config.toml","history_minutes=5\nresources=[\"gpu\",\"storage\",\"memory\",\"cpu\"]\n")?

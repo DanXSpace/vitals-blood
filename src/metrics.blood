@@ -1,13 +1,14 @@
 namespace vitals
 
 struct Metrics {
+    flows:Vec<Flow> = [],
     values:Vec<u64> = [],cores:Vec<Core> = [],pages:Vec<Vec<str>> = [],
     mount:str="",alarm:str="",sensor:str="",battery:str=""
 }
 @derive(Copy) struct Core {id:u64,usage:u64,mhz:u64}
 @derive(Copy) struct Pair {a:u64,b:u64}
 struct Counters {
-    details:bool=true,
+    details:bool=true,energy:Map<str,Pair> = Map.new<str,Pair>(),power_at:u64=0,
     last:u64=0,cpu:Map<u64,Pair> = Map.new<u64,Pair>(),io:Map<str,Pair> = Map.new<str,Pair>(),
     model:str="",mounts:u64=0,thermal:u64=0,charge:u64=0,cache:Metrics=Metrics{}
 }
@@ -165,6 +166,7 @@ fn traffic(mut d:Metrics,mut c:Counters,stamp:u64) needs {Kernel,std.sys.Fs}{
         let bytes:u64=if network{1}else{512}
         let sum=Pair{a:0,b:0}
         let valid=true;let found=false
+        let tracked:u64=0
         let data=file(if network{"/proc/net/dev"}else{"/proc/diskstats"})
         for line in data.lines(){
             let w=words(line)
@@ -183,6 +185,10 @@ fn traffic(mut d:Metrics,mut c:Counters,stamp:u64) needs {Kernel,std.sys.Fs}{
                 rx=delta(pair.a,old.a,1000,sub(stamp,c.last))
                 tx=delta(pair.b,old.b,1000,sub(stamp,c.last))
             }
+            if tracked<32{
+                d.flows.push(Flow{network,key:key.clone(),label:name.clone(),a:rx,b:tx})
+                tracked+=1
+            }
             next.insert(move key,pair)
             found=true
             if rx>=std.u64.MAX-sum.a||tx>=std.u64.MAX-sum.b{valid=false}else{sum.a+=rx;sum.b+=tx}
@@ -192,6 +198,7 @@ fn traffic(mut d:Metrics,mut c:Counters,stamp:u64) needs {Kernel,std.sys.Fs}{
             }else{d.pages[page].push("$name   Read ${rate(rx)}   Write ${rate(tx)}")}
         }
         if found&&valid{d.values[base]=sum.a;d.values[base+1]=sum.b}
+        d.flows.push(Flow{network,key:if network{"net"}else{"disk"},label:if network{"All interfaces"}else{"All disks"},a:d.values[base],b:d.values[base+1]})
         if !found{d.pages[page].push("Counters unavailable")}
     }
     c.io=move next;c.last=stamp
@@ -231,6 +238,53 @@ fn attribute(path:str)->str needs {Kernel}{
     raw.trim().clone()
 }
 fn attr(path:str)->u64 needs {Kernel}{number(attribute(path))}
+fn watts(mw:u64)->str{
+    if mw==std.u64.MAX{return "—"}
+    let n=(mw+50)/100
+    "${n/10}.${n%10} W"
+}
+fn magnitude(path:str)->u64 needs {Kernel}{
+    let v=attribute(path)
+    if v.starts_with("-"){number(v[1..v.len()])}else{number(v)}
+}
+fn battery_mw(root:str)->u64 needs {Kernel}{
+    let direct=magnitude("$root/power_now")
+    if direct<=1000000000{return direct/1000}
+    let current=magnitude("$root/current_now")
+    let voltage=attr("$root/voltage_now")
+    if current>100000000||voltage==0||voltage>100000000{return std.u64.MAX}
+    current*voltage/1000000000
+}
+// Package energy is measured in microjoules. Divide by elapsed
+// milliseconds to obtain milliwatts, allowing a single counter wrap.
+fn package_mw(previous:Pair,energy:u64,limit:u64,elapsed:u64)->u64{
+    if elapsed==0||limit==0||limit==std.u64.MAX||previous.b!=limit||previous.a>limit||energy>limit{return std.u64.MAX}
+    let used=if energy>=previous.a{energy-previous.a}else{limit-previous.a+energy}
+    let mw=used/elapsed
+    if mw>2000000{std.u64.MAX}else{mw}
+}
+fn cpu_power(mut c:Counters,stamp:u64)->u64 needs {Kernel}{
+    let total:u64=0
+    let next=Map.new<str,Pair>()
+    let ready=true
+    for name in entries("/sys/class/powercap"){
+        if !name.starts_with("intel-rapl:")||name.split(":").len()!=2{continue}
+        let root="/sys/class/powercap/$name"
+        let label=attribute("$root/name")
+        if !label.starts_with("package-"){continue}
+        let energy=attr("$root/energy_uj")
+        let limit=attr("$root/max_energy_range_uj")
+        if energy==std.u64.MAX||limit==std.u64.MAX||energy>limit{ready=false;continue}
+        let key="$name/$label"
+        let prev=c.energy.get_cloned(key) ?? Pair{a:0,b:0}
+        let mw=package_mw(prev,energy,limit,sub(stamp,c.power_at))
+        if mw==std.u64.MAX{ready=false}else{total+=mw}
+        next.insert(move key,Pair{a:energy,b:limit})
+    }
+    if next.is_empty(){ready=false}
+    c.energy=move next;c.power_at=stamp
+    if ready{total}else{std.u64.MAX}
+}
 fn battery(mut d:Metrics) needs {std.sys.Fs,Kernel}{
     d.battery="";d.values[22]=std.u64.MAX
     for name in entries("/sys/class/power_supply"){
@@ -242,6 +296,8 @@ fn battery(mut d:Metrics) needs {std.sys.Fs,Kernel}{
         if n<=100{
             d.values[22]=n
             d.battery="Battery $n%  ${attribute("$root/status")}"
+            let power=battery_mw(root)
+            if power!=std.u64.MAX{d.battery.push("  ${watts(power)}")}
             break
         }
     }
@@ -250,6 +306,7 @@ fn sensors(mut d:Metrics,details:bool) needs {std.sys.Fs,Kernel}{
     d.pages[5].clear();d.pages[2].clear()
     d.sensor="";d.alarm=""
     for k in [6u64,16,21,28,29]{d.values[k]=std.u64.MAX}
+    d.values[31]=std.u64.MAX
     let chips=entries("/sys/class/hwmon")
     // Read AMD clocks and temperature immediately after GPU utilisation.
     for i in 0..chips.len(){
@@ -278,6 +335,17 @@ fn sensors(mut d:Metrics,details:bool) needs {std.sys.Fs,Kernel}{
         }
         let cpu_sensor=chip=="k10temp"||chip=="coretemp"||chip=="zenpower"||chip=="cpu_thermal"
         let files=entries(root)
+        if cpu_sensor||chip=="fam15h_power"{
+            for key in ["power1_average","power1_input"]{
+                if !files.contains(key){continue}
+                let power=attr("$root/$key")
+                if power<=2000000000{
+                    if d.values[31]==std.u64.MAX{d.values[31]=0}
+                    d.values[31]+=power/1000
+                    break
+                }
+            }
+        }
         for key in files{
             if !key.starts_with("temp")||!key.ends_with("_input")||d.pages[5].len()>=64{continue}
             let base=key.split("_")[0].clone()
@@ -349,7 +417,13 @@ fn collect_metrics(mut c:Counters,stamp:u64)->Metrics needs {Kernel,std.sys.Fs}{
     }
     if stamp>=c.charge{battery(mut c.cache);c.charge=stamp+5000}
     graphics(mut d)
-    if stamp>=c.thermal{sensors(mut c.cache,c.details);c.thermal=stamp+2000}
+    if stamp>=c.thermal{
+        sensors(mut c.cache,c.details)
+        let package_power=cpu_power(mut c,stamp)
+        if package_power!=std.u64.MAX{c.cache.values[31]=package_power}
+        c.thermal=stamp+2000
+    }
+    d.pages[0].push("CPU power   ${watts(c.cache.values[31])}")
     for k in [3u64,6,16,20,21,22,25,26,28,29]{d.values[k]=c.cache.values[k]}
     d.mount=c.cache.mount.clone();d.alarm=c.cache.alarm.clone()
     d.sensor=c.cache.sensor.clone();d.battery=c.cache.battery.clone()

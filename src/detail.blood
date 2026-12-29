@@ -17,7 +17,7 @@ fn detail(mut ops:Vec<Paint>,ctx:Live,mut s:App,y:u64) needs {Desktop} {
     let chars=(w-30)/9
     let top=y
     let graph_height=lo(165,sub(s.h,y+185))
-    if k<5 {
+    if s.page==2||s.page==3{top=device_panel(mut ops,ctx,mut s,y)}else if k<5 {
         button(mut ops,ctx,mut s,14,y,7,"< Back",27)
         text(mut ops,ctx,85,y,14,k+2,title(k))
         let at=recent(ctx,k,s.cursor)
@@ -88,10 +88,13 @@ fn inspect(mut ops:Vec<Paint>,ctx:Live,mut s:App) needs {Desktop}{
     let pid=field(ctx,i,3)
     let group=field(ctx,i,11)==1
     button(mut ops,ctx,mut s,14,28,7,"< Back",27)
-    text(mut ops,ctx,96,28,13,11,"Snapshot  /  PID $pid")
+    let live=s.watch
+    let status=if live.exited{"Exited"}else if s.paused||s.mode==.Confirm{"Frozen"}else{"Live"}
+    text(mut ops,ctx,96,28,13,11,"$status  /  PID $pid")
     box(mut ops,ctx,14,45,w-28,1,8)
     ensure_name(ctx,mut s.rows[s.selected_row])
     text(mut ops,ctx,14,75,18,1,clip(s.rows[s.selected_row].name,(w-32)/12))
+    if s.thread_view{thread_panel(mut ops,ctx,mut s);return}
     if s.mode==.Confirm {
         let kill=s.action==2
         text(mut ops,ctx,14,112,15,9,if kill{"Force kill PID $pid?"}else{"Terminate PID $pid?"})
@@ -101,19 +104,48 @@ fn inspect(mut ops:Vec<Paint>,ctx:Live,mut s:App) needs {Desktop}{
         return
     }
     let owner=label(ctx,i,1,0)
-    let what=if group{"${field(ctx,i,4)} processes"}else{process_state(field(ctx,i,13))}
+    let what=if group{"${live.members} processes"}else{process_state(live.state)}
     text(mut ops,ctx,14,101,13,11,clip("$owner  /  $what",chars))
-    let method=if field(ctx,i,12)==1{"PSS"}else if group{"Sum RSS*"}else{"RSS"}
+    let method=if live.pss{"PSS"}else if group{"Sum RSS*"}else{"RSS"}
+    let cpu=usage(live.dot.a,live.partial)
+    let mem=size(live.dot.b)
+    let io=if live.io==std.u64.MAX{"—"}else{"${size(live.io)}/s"}
     let short=s.h<490
     if short{
-        text(mut ops,ctx,14,125,12,2,clip("${process_usage(ctx,i)} · $method ${size(field(ctx,i,1))} · ${size(field(ctx,i,2))}/s",(w-25)/8))
+        text(mut ops,ctx,14,125,12,2,clip("$cpu · $method $mem · $io",(w-25)/8))
     }else{
-    text(mut ops,ctx,14,128,14,2,"CPU  ${process_usage(ctx,i)} of a core")
-    text(mut ops,ctx,14,152,14,3,"$method  ${size(field(ctx,i,1))}")
-    text(mut ops,ctx,14,176,14,6,"Disk  ${size(field(ctx,i,2))}/s")
+    text(mut ops,ctx,14,128,14,2,"CPU  $cpu of a core")
+    text(mut ops,ctx,14,152,14,3,"$method  $mem")
+    text(mut ops,ctx,14,176,14,6,"Disk  $io")
     }
     let n=field(ctx,i,5)
-    let y:u64=if short {147}else{210}
+    let y:u64=if short {147}else{204}
+    if live.exited{text(mut ops,ctx,14,y,13,5,"No longer visible · last sample");return}
+    // Linux exports process start time in USER_HZ (100 on x86-64).
+    let seconds=sub(live.dot.at/10,s.selected.start)/100
+    let age=if group{"Leader"}else{"Runtime"}
+    let elapsed="$age ${seconds/3600}h ${seconds%3600/60}m ${seconds%60}s"
+    let threads=if live.threads==1{"1 thread"}else{"${live.threads} threads"}
+    text(mut ops,ctx,14,y,12,11,clip("$threads · $elapsed",(w-24)/8))
+    if !group{
+        if w>=420{button(mut ops,ctx,mut s,w-114,y,7,"U Threads",117)}
+        else{tap(mut s,12,y-16,90,23,117)}
+    }
+    y+=26
+    let rows_needed=if w>=800{2u64}else if w>=470{3}else if w>=320{4}else{8}
+    if s.h>=hi(490,405+rows_needed*30){
+        let slot=track(mut s,s.selected,live)
+        let width=(w-45)/2
+        let height=lo(96,(s.h-360)/3)
+        for j in 0..2{
+            let x=14+j*(width+16)
+            let color=2+j
+            let title=if j==0{"CPU · 60s"}else{"Memory · 60s"}
+            text(mut ops,ctx,x,y,12,color,title)
+            let _=trend_plot(mut ops,ctx,s.traces[slot].trend,live.dot.at,2000,60,j==1,x,y+9,width,height,color)
+        }
+        y+=height+35
+    }
     if n>0{
         let j=s.destination
         let ws=proc_field(ctx,i,6,j)
@@ -139,7 +171,7 @@ fn inspect(mut ops:Vec<Paint>,ctx:Live,mut s:App) needs {Desktop}{
     }
     if group{
         button(mut ops,ctx,mut s,14,y+36,7,"E  Show member processes",101)
-        if field(ctx,i,12)==0&&w>355{text(mut ops,ctx,14,y+66,12,11,"* Shared pages may be counted twice.")}
+        if !live.pss&&w>355{text(mut ops,ctx,14,y+66,12,11,"* Shared pages may be counted twice.")}
     }else if !allowed(ctx,i,1){text(mut ops,ctx,14,y+36,12,11,"Protected or inaccessible")}
 }
 fn help(mut ops:Vec<Paint>,ctx:Live,mut s:App) needs {Desktop}{
@@ -148,8 +180,8 @@ fn help(mut ops:Vec<Paint>,ctx:Live,mut s:App) needs {Desktop}{
     let lines:Vec<str>=[
         "1–5     Switch tabs","6 7 8 9 CPU, memory, GPU, storage",
         "0 [ ]   60s, 5m, 15m history","J K     Select or scroll","Enter   Inspect selection",
-        "H L     Collapse / expand","G       Grouped / raw","S R     Change / reverse sort",
-        "H L     Prev / next window","E       Show members in inspection",
+        "B N     Previous / next device","V       Toggle full process tree","H L     Collapse / expand","G       Grouped / raw","S R     Change / reverse sort",
+        "U       Threads in inspector","H L     Prev / next window","E       Show members in inspection",
         "W       Cycle workspace","F       Focus window","← →     Graph / window",
         "Space   Freeze / resume","I D     Inspect / dismiss insight","/       Search",
         "Esc     Return or clear","Q       Quit","Filters · combine with spaces",

@@ -51,11 +51,15 @@ fn series(v:Vec<u64>)->Series{
 }
 struct Point {at:u64,values:Series,mount:str,alarm:str,sensor:str}
 struct Delivery {
+    target:ThreadTarget=ThreadTarget{},thread_lines:Vec<ThreadRow> = [],thread_ready:bool=false,
+    frames:Vec<FlowFrame> = [],frame_head:u64=0,
     capture:bool=false,frozen:Metrics=Metrics{},details:bool=false,extra:Metrics=Metrics{},
     visible:bool=true,quit:bool=false,points:Vec<Point> = [],next:u64=0,
-    scan:bool=false,tasks:Vec<Process> = [],data:Metrics=Metrics{}
+    scanned:u64=0,scan:bool=false,tasks:Vec<Process> = [],data:Metrics=Metrics{}
 }
 struct Live {
+    devices:Vec<Device> = [],
+    scanned:u64=0,
     tasks:Vec<Process> = [],data:Metrics=Metrics{},history:Vec<Point> = [],head:u64=0,count:u64=0,capacity:u64=0,
     period:u64=1000,span:u64=900000,window:u64=0,cr:u64=0,width:u64=0,height:u64=0,
     icons:Map<str,u64> = Map.new<str,u64>(),face:u64=0,fonts:Vec<u64> = [],scale_x:f64=0.0,scale_y:f64=0.0,input:str="",seen:bool=false,palette:Vec<u64> = []
@@ -78,9 +82,13 @@ fn acquire(mut ctx:Live,lock:std.sync.Mutex<Delivery>)->u64{
         std.mem.replace(mut d,move result)
     }
     let update:u64=0
-    if pending.scan{ctx.tasks=move pending.tasks;update=2}
+    if pending.scan{ctx.scanned=pending.scanned;ctx.tasks=move pending.tasks;update=2}
     if !pending.points.is_empty(){
         ctx.data=move pending.data
+        for j in 0..pending.frames.len(){
+            let frame=pending.frames[(pending.frame_head+j)%pending.frames.len()]
+            apply_flows(mut ctx,frame)
+        }
         update=hi(update,1)
         // Copy long-lived samples on the UI thread. Moving worker-owned
         // allocations into the ring pins the sampler’s transient storage.
@@ -146,13 +154,14 @@ fn worker(socket:str,lock:std.sync.Mutex<Delivery>,period:u64,control:i32,ready:
     let last_scan:u64=0
     let counters=Counters{}
     let before=Previous{}
+    let thread_target=ThreadTarget{}
     let handles=Handles{}
     defer clear_handles(mut handles)
     loop{
-        let (quit,active,details,capture)=lock.with {mut d=>
+        let (quit,active,details,capture,target)=lock.with {mut d=>
             let requested=d.capture
             d.capture=false
-            (d.quit,d.visible,d.details,requested)
+            (d.quit,d.visible,d.details,requested,d.target)
         }
         if quit{break}
         let stamp=now(7)
@@ -170,6 +179,14 @@ fn worker(socket:str,lock:std.sync.Mutex<Delivery>,period:u64,control:i32,ready:
             changed=false;last_scan=stamp
             refresh=windows(socket,false)!=before.clients
         }
+        if active&&target.pid>0&&(thread_target!=target||refresh){
+            let lines=read_threads(target)
+            lock.with {mut d=>
+                if d.target==target{d.thread_lines=move lines;d.thread_ready=true}
+            }
+            wake(ready)
+        }
+        thread_target=if active{target}else{ThreadTarget{}}
         let opened=details&&!counters.details
         counters.details=details
         if opened{counters.thermal=0}
@@ -205,10 +222,11 @@ fn worker(socket:str,lock:std.sync.Mutex<Delivery>,period:u64,control:i32,ready:
                     let point=Point{at:stamp,values:series(data.values),mount:data.mount.clone(),alarm:data.alarm.clone(),sensor:data.sensor.clone()}
                     if d.points.len()<3602{d.points.push(move point)}
                     else{d.points[d.next]=move point;d.next=(d.next+1)%3602}
+                    queue_flows(mut d,stamp,std.mem.replace(mut data.flows,[]))
                     d.extra=Metrics{}
                     d.data=move data
                 }
-                if refresh{d.tasks=move tasks;d.scan=true}
+                if refresh{d.scanned=stamp;d.tasks=move tasks;d.scan=true}
             }
             wake(ready)
         }
