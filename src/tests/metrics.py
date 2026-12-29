@@ -420,6 +420,33 @@ with TemporaryDirectory() as prod_dir:
     psample(45000)
     assert pget(23) == 1024
 
+    freq_p = Path("sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq")
+    data(str(freq_p), 2200000)
+    data("proc/stat", "cpu 1 2 3 4\ncpu0 1 2 3 4")
+    data("proc/diskstats", "8 0 sda 10 0 10 0 10 0 10 0 0 0 0 0 0 0 0 0 0")
+    psample(46000, 1)
+    data("proc/diskstats", "8 0 sda 10 0 11 0 10 0 11 0 0 0 0 0 0 0 0 0 0")
+    psample(47000)
+    assert pget(19) == 2200 and pget(23) == 512
+    freq_p.chmod(0)
+    seq.chmod(0)
+    data("proc/diskstats", "8 0 sda 10 0 12 0 10 0 12 0 0 0 0 0 0 0 0 0 0")
+    psample(48000)
+    assert pget(19) == NA and pget(23) == NA
+    freq_p.chmod(0o644)
+    seq.chmod(0o644)
+    data("proc/diskstats", "8 0 sda 10 0 13 0 10 0 13 0 0 0 0 0 0 0 0 0 0")
+    psample(49000)
+    assert pget(19) == 2200 and pget(23) == NA
+    seq.rename("old-seq")
+    data("sys/block/sda/diskseq", 999)
+    data("proc/diskstats", "8 0 sda 10 0 14 0 10 0 14 0 0 0 0 0 0 0 0 0 0")
+    psample(50000)
+    assert pget(23) == NA
+    data("proc/diskstats", "8 0 sda 10 0 15 0 10 0 15 0 0 0 0 0 0 0 0 0 0")
+    psample(51000)
+    assert pget(23) == 512
+
     pm.metrics_shutdown()
     assert len(os.listdir("/proc/self/fd")) <= fd_before
     print("PASS production metric caches, recovery, scaling and shutdown")

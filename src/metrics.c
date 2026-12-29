@@ -109,39 +109,59 @@ static int attribute(int fd, const char *name, char *dst, size_t cap) {
 static int line(char *s, int size, const char *path) {
   return attribute(AT_FDCWD, path, s, size);
 }
-static char *proc_buf;
-static size_t proc_buf_cap;
-static ssize_t read_all_grow(int fd) {
-  if (!proc_buf) {
-    proc_buf = malloc(32768);
-    if (!proc_buf)
-      return -1;
-    proc_buf_cap = 32768;
-  }
-  size_t total = 0;
+static char proc_chunk[32768];
+typedef struct {
+  int fd;
+  int owned;
+  int eof;
+  int err;
+  off_t off;
+  size_t pos, len;
+} ProcReader;
+static int proc_next_line(ProcReader *r, char *out, size_t cap) {
+  size_t w = 0;
+  int got = 0;
   for (;;) {
-    if (total + 1 >= proc_buf_cap) {
-      if (proc_buf_cap > SIZE_MAX / 2)
-        return -1;
-      size_t next = proc_buf_cap * 2;
-      char *grown = realloc(proc_buf, next);
-      if (!grown)
-        return -1;
-      proc_buf = grown;
-      proc_buf_cap = next;
+    if (r->pos < r->len) {
+      char *nl = memchr(proc_chunk + r->pos, '\n', r->len - r->pos);
+      size_t take = nl ? (size_t)(nl - (proc_chunk + r->pos))
+                       : (r->len - r->pos);
+      if (w + 1 < cap) {
+        size_t copy = take < cap - 1 - w ? take : cap - 1 - w;
+        memcpy(out + w, proc_chunk + r->pos, copy);
+        w += copy;
+      }
+      r->pos += take;
+      got = 1;
+      if (nl) {
+        r->pos++;
+        out[w] = 0;
+        return 1;
+      }
     }
-    ssize_t n = pread(fd, proc_buf + total, proc_buf_cap - 1 - total, (off_t)total);
-    if (n < 0) {
-      if (errno == EINTR)
-        continue;
-      return -1;
+    if (r->eof) {
+      if (!got)
+        return 0;
+      out[w] = 0;
+      return 1;
     }
-    if (n == 0)
-      break;
-    total += (size_t)n;
+    ssize_t n;
+    do {
+      n = pread(r->fd, proc_chunk, sizeof proc_chunk, r->off);
+    } while (n < 0 && errno == EINTR);
+    if (n <= 0) {
+      r->eof = 1;
+      if (n < 0)
+        r->err = 1;
+      if (!got)
+        return 0;
+      out[w] = 0;
+      return 1;
+    }
+    r->off += n;
+    r->pos = 0;
+    r->len = (size_t)n;
   }
-  proc_buf[total] = 0;
-  return (ssize_t)total;
 }
 #ifndef METRICS_FIXTURE
 static ssize_t read_all_fd(int fd, char *buf, size_t cap) {
@@ -160,16 +180,6 @@ static ssize_t read_all_fd(int fd, char *buf, size_t cap) {
   buf[total] = 0;
   return (ssize_t)total;
 }
-static int read_fd_line(int fd, char *dst, size_t cap) {
-  if (fd < 0)
-    return 0;
-  ssize_t n = pread(fd, dst, cap - 1, 0);
-  if (n <= 0)
-    return 0;
-  dst[n] = 0;
-  dst[strcspn(dst, "\r\n")] = 0;
-  return dst[0] != 0;
-}
 enum {
   FD_UPTIME,
   FD_STAT,
@@ -183,13 +193,10 @@ enum {
   FD_COUNT
 };
 static int proc_fds[FD_COUNT] = {-1, -1, -1, -1, -1, -1, -1, -1, -1};
-static int freq_fds[MAX_CPU];
-static int freq_fds_init;
 static int net_sock = -1;
 static int cache_enabled = -1;
 static unsigned open_cached_fds, max_cached_fds;
 
-static void block_cache_clear(void);
 static void close_fd(int *fd) {
   if (*fd >= 0) {
     close(*fd);
@@ -201,12 +208,7 @@ static void close_fd(int *fd) {
 static void metrics_drop_caches(void) {
   for (unsigned j = 0; j < FD_COUNT; j++)
     close_fd(&proc_fds[j]);
-  if (freq_fds_init) {
-    for (unsigned j = 0; j < MAX_CPU; j++)
-      close_fd(&freq_fds[j]);
-  }
   close_fd(&net_sock);
-  block_cache_clear();
   cache_enabled = 0;
   max_cached_fds = 0;
 }
@@ -252,31 +254,32 @@ static int openat_cached(int dir, const char *path) {
   return fd;
 }
 static int open_cached(const char *path) { return openat_cached(AT_FDCWD, path); }
-static ssize_t read_cached_grow(int *fd, const char *path) {
-  if (!cache_enabled) {
-    int tmp = open(path, O_RDONLY | O_CLOEXEC);
-    if (tmp < 0)
-      return -1;
-    ssize_t n = read_all_grow(tmp);
-    close(tmp);
-    return n;
+static int proc_open(ProcReader *r, int *slot, const char *path) {
+  *r = (ProcReader){.fd = -1};
+  if (cache_enabled && slot) {
+    if (*slot < 0)
+      *slot = open_cached(path);
+    if (*slot >= 0) {
+      r->fd = *slot;
+      return 1;
+    }
   }
-  if (*fd < 0)
-    *fd = open_cached(path);
-  if (*fd < 0) {
-    int tmp = open(path, O_RDONLY | O_CLOEXEC);
-    if (tmp < 0)
-      return -1;
-    ssize_t n = read_all_grow(tmp);
-    close(tmp);
-    return n;
+  r->fd = open(path, O_RDONLY | O_CLOEXEC);
+  if (r->fd < 0) {
+    if (errno == EMFILE || errno == ENFILE)
+      metrics_drop_caches();
+    return 0;
   }
-  ssize_t n = read_all_grow(*fd);
-  if (n <= 0) {
-    close_fd(fd);
-    return -1;
+  r->owned = 1;
+  return 1;
+}
+static void proc_close(ProcReader *r, int *slot) {
+  if (r->owned) {
+    if (r->fd >= 0)
+      close(r->fd);
+  } else if ((r->err || r->off == 0) && slot) {
+    close_fd(slot);
   }
-  return n;
 }
 static ssize_t read_cached(int *fd, const char *path, char *buf, size_t cap) {
   if (!cache_enabled) {
@@ -312,13 +315,15 @@ static int line_cached(int slot, const char *path, char *buf, size_t cap) {
   return buf[0] != 0;
 }
 #else
-static ssize_t read_file_grow(const char *path) {
-  int fd = open(path, O_RDONLY | O_CLOEXEC);
-  if (fd < 0)
-    return -1;
-  ssize_t n = read_all_grow(fd);
-  close(fd);
-  return n;
+static int proc_open(ProcReader *r, int *slot, const char *path) {
+  (void)slot;
+  *r = (ProcReader){.fd = open(path, O_RDONLY | O_CLOEXEC), .owned = 1};
+  return r->fd >= 0;
+}
+static void proc_close(ProcReader *r, int *slot) {
+  (void)slot;
+  if (r->fd >= 0)
+    close(r->fd);
 }
 #endif
 static U num(const char *s) {
@@ -350,36 +355,29 @@ static void processors(void) {
   p->len = 0;
   U previous_threads = V[M_THREADS];
   V[M_CPU] = V[M_THREADS] = NA;
+  ProcReader reader;
 #ifndef METRICS_FIXTURE
-  if (!freq_fds_init) {
-    for (unsigned j = 0; j < MAX_CPU; j++)
-      freq_fds[j] = -1;
-    freq_fds_init = 1;
-  }
-  ssize_t raw_len = read_cached_grow(&proc_fds[FD_STAT], ROOT "/proc/stat");
+  int *slot = &proc_fds[FD_STAT];
 #else
-  ssize_t raw_len = read_file_grow(ROOT "/proc/stat");
+  int *slot = NULL;
 #endif
-  if (raw_len <= 0) {
+  if (!proc_open(&reader, slot, ROOT "/proc/stat")) {
     memset(cpu, 0, sizeof cpu);
     row(PAGE_CPU, "CPU counters unavailable");
     return;
   }
   unsigned count = 0;
-  char *cursor = proc_buf;
-  while (*cursor && !strncmp(cursor, "cpu", 3)) {
-    char *eol = strchr(cursor, '\n');
-    if (eol)
-      *eol = 0;
-    int all = cursor[3] == ' ';
-    char *s = cursor + 3;
+  int any = 0;
+  char rowbuf[512];
+  while (proc_next_line(&reader, rowbuf, sizeof rowbuf)) {
+    any = 1;
+    if (strncmp(rowbuf, "cpu", 3))
+      break;
+    int all = rowbuf[3] == ' ';
+    char *s = rowbuf + 3;
     U id = all ? MAX_CPU : strtoull(s, &s, 10);
-    if (!all && (id >= MAX_CPU || count >= MAX_CPU)) {
-      if (!eol)
-        break;
-      cursor = eol + 1;
+    if (!all && (id >= MAX_CPU || count >= MAX_CPU))
       continue;
-    }
     Cpu cur = {0};
     unsigned fields = 0;
     for (; fields < 8; fields++) {
@@ -407,43 +405,21 @@ static void processors(void) {
       } else {
         staging.core_id[count] = id;
         staging.usage[count] = use;
-        U khz = NA;
-#ifndef METRICS_FIXTURE
-        char fbuf[64];
-        if (freq_fds[id] < 0 && cache_enabled &&
-            open_cached_fds < max_cached_fds) {
-          char path[128];
-          snprintf(path, sizeof path,
-                   ROOT "/sys/devices/system/cpu/cpu%lu/cpufreq/scaling_cur_freq",
-                   id);
-          freq_fds[id] = open_cached(path);
-        }
-        if (freq_fds[id] >= 0) {
-          if (read_fd_line(freq_fds[id], fbuf, sizeof fbuf))
-            khz = num(fbuf);
-          else
-            close_fd(&freq_fds[id]);
-        } else {
-          char path[128];
-          snprintf(path, sizeof path,
-                   ROOT "/sys/devices/system/cpu/cpu%lu/cpufreq/scaling_cur_freq",
-                   id);
-          khz = number(path);
-        }
-#else
         char path[128];
         snprintf(path, sizeof path,
                  ROOT "/sys/devices/system/cpu/cpu%lu/cpufreq/scaling_cur_freq",
                  id);
-        khz = number(path);
-#endif
+        U khz = number(path);
         staging.mhz[count] = khz == NA ? NA : khz / 1000;
         count++;
       }
     }
-    if (!eol)
-      break;
-    cursor = eol + 1;
+  }
+  proc_close(&reader, slot);
+  if (!any) {
+    memset(cpu, 0, sizeof cpu);
+    row(PAGE_CPU, "CPU counters unavailable");
+    return;
   }
   for (unsigned j = 0; j <= MAX_CPU; j++) {
     if (cpu[j].present == 2)
@@ -490,38 +466,34 @@ static void memory(void) {
   staging.page[PAGE_MEMORY].len = 0;
   V[M_TOTAL_KIB] = V[M_AVAILABLE_KIB] = V[M_CACHE_KIB] = V[M_SWAP_KIB] = NA;
   U free_swap = NA;
+  ProcReader reader;
 #ifndef METRICS_FIXTURE
-  ssize_t raw_len = read_cached_grow(&proc_fds[FD_MEMINFO], ROOT "/proc/meminfo");
+  int *slot = &proc_fds[FD_MEMINFO];
 #else
-  ssize_t raw_len = read_file_grow(ROOT "/proc/meminfo");
+  int *slot = NULL;
 #endif
-  if (raw_len > 0) {
+  if (proc_open(&reader, slot, ROOT "/proc/meminfo")) {
     unsigned found = 0;
-    char *cursor = proc_buf;
-    while (*cursor && found < 5) {
-      char *eol = strchr(cursor, '\n');
-      if (eol)
-        *eol = 0;
-      if (!strncmp(cursor, "MemTotal:", 9)) {
-        V[M_TOTAL_KIB] = mem_value(cursor + 9);
+    char rowbuf[256];
+    while (found < 5 && proc_next_line(&reader, rowbuf, sizeof rowbuf)) {
+      if (!strncmp(rowbuf, "MemTotal:", 9)) {
+        V[M_TOTAL_KIB] = mem_value(rowbuf + 9);
         found++;
-      } else if (!strncmp(cursor, "MemAvailable:", 13)) {
-        V[M_AVAILABLE_KIB] = mem_value(cursor + 13);
+      } else if (!strncmp(rowbuf, "MemAvailable:", 13)) {
+        V[M_AVAILABLE_KIB] = mem_value(rowbuf + 13);
         found++;
-      } else if (!strncmp(cursor, "Cached:", 7)) {
-        V[M_CACHE_KIB] = mem_value(cursor + 7);
+      } else if (!strncmp(rowbuf, "Cached:", 7)) {
+        V[M_CACHE_KIB] = mem_value(rowbuf + 7);
         found++;
-      } else if (!strncmp(cursor, "SwapTotal:", 10)) {
-        V[M_SWAP_KIB] = mem_value(cursor + 10);
+      } else if (!strncmp(rowbuf, "SwapTotal:", 10)) {
+        V[M_SWAP_KIB] = mem_value(rowbuf + 10);
         found++;
-      } else if (!strncmp(cursor, "SwapFree:", 9)) {
-        free_swap = mem_value(cursor + 9);
+      } else if (!strncmp(rowbuf, "SwapFree:", 9)) {
+        free_swap = mem_value(rowbuf + 9);
         found++;
       }
-      if (!eol)
-        break;
-      cursor = eol + 1;
     }
+    proc_close(&reader, slot);
   }
   U total = V[M_TOTAL_KIB], avail = V[M_AVAILABLE_KIB], swap = V[M_SWAP_KIB];
   V[M_MEM_AVAILABLE_BP] = total != NA && total && avail <= total
@@ -619,71 +591,15 @@ static void skip_cols(const char **sp, unsigned n) {
   }
   *sp = s;
 }
-#ifndef METRICS_FIXTURE
-typedef struct {
-  char name[48];
-  int fd;
-  int seen;
-} BlockDev;
-static struct {
-  BlockDev dev[MAX_ROWS];
-  unsigned count;
-} block_cache;
-static void block_cache_clear(void) {
-  for (unsigned i = 0; i < block_cache.count; i++)
-    close_fd(&block_cache.dev[i].fd);
-  block_cache.count = 0;
-}
-static U block_diskseq(const char *name) {
-  char val[64];
-  for (unsigned i = 0; i < block_cache.count; i++) {
-    if (!strcmp(block_cache.dev[i].name, name)) {
-      if (read_fd_line(block_cache.dev[i].fd, val, sizeof val)) {
-        block_cache.dev[i].seen = 1;
-        return num(val);
-      }
-      close_fd(&block_cache.dev[i].fd);
-      block_cache.dev[i] = block_cache.dev[--block_cache.count];
-      break;
-    }
-  }
-  char path[128];
-  snprintf(path, sizeof path, ROOT "/sys/block/%s/diskseq", name);
-  int fd = open(path, O_RDONLY | O_CLOEXEC);
-  if (fd < 0) {
-    if (errno == EMFILE || errno == ENFILE)
-      metrics_drop_caches();
-    return NA;
-  }
-  U seq = read_fd_line(fd, val, sizeof val) ? num(val) : NA;
-  size_t nlen = strlen(name);
-  if (seq != NA && cache_enabled && open_cached_fds < max_cached_fds &&
-      block_cache.count < MAX_ROWS &&
-      nlen < sizeof block_cache.dev[0].name) {
-    BlockDev *b = &block_cache.dev[block_cache.count++];
-    memcpy(b->name, name, nlen + 1);
-    b->fd = fd;
-    b->seen = 1;
-    open_cached_fds++;
-  } else {
-    close(fd);
-  }
-  return seq;
-}
-#endif
 static void traffic(U now, int network) {
   Counters fresh = {.time = now};
   Counters *old = network ? &net : &disks;
   U dt = now > old->time ? now - old->time : 0;
   unsigned page = network ? PAGE_NETWORK : PAGE_DISK;
   unsigned key = network ? M_RX : M_READ_BPS;
+  ProcReader reader;
 #ifndef METRICS_FIXTURE
-  if (!network)
-    for (unsigned i = 0; i < block_cache.count; i++)
-      block_cache.dev[i].seen = 0;
-  ssize_t raw_len =
-      read_cached_grow(&proc_fds[network ? FD_NET_DEV : FD_DISKSTATS],
-                       network ? ROOT "/proc/net/dev" : ROOT "/proc/diskstats");
+  int *slot = &proc_fds[network ? FD_NET_DEV : FD_DISKSTATS];
   if (network && net_sock < 0 && cache_enabled &&
       open_cached_fds < max_cached_fds) {
     net_sock = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
@@ -693,23 +609,21 @@ static void traffic(U now, int network) {
       metrics_drop_caches();
   }
 #else
-  ssize_t raw_len = read_file_grow(
-      network ? ROOT "/proc/net/dev" : ROOT "/proc/diskstats");
+  int *slot = NULL;
 #endif
-  char path[192], rx[24], tx[24];
+  int opened = proc_open(&reader, slot,
+                         network ? ROOT "/proc/net/dev" : ROOT "/proc/diskstats");
+  char path[192], rx[24], tx[24], rowbuf[512];
   U down = 0, up = 0, total_rx = 0, total_tx = 0;
   int valid = 1;
-  char *cursor = raw_len > 0 ? proc_buf : "";
-  while (*cursor && fresh.n < MAX_ROWS) {
-    char *eol = strchr(cursor, '\n');
-    if (eol)
-      *eol = 0;
+  while (opened && fresh.n < MAX_ROWS &&
+         proc_next_line(&reader, rowbuf, sizeof rowbuf)) {
     Counter *item = &fresh.item[fresh.n];
     int ok = 0;
     if (network) {
-      char *colon = strchr(cursor, ':');
+      char *colon = strchr(rowbuf, ':');
       if (colon) {
-        const char *ns = cursor;
+        const char *ns = rowbuf;
         while (*ns == ' ' || *ns == '\t')
           ns++;
         size_t nlen = (size_t)(colon - ns);
@@ -747,7 +661,7 @@ static void traffic(U now, int network) {
         }
       }
     } else {
-      const char *p = cursor;
+      const char *p = rowbuf;
       skip_cols(&p, 2);
       while (*p == ' ' || *p == '\t')
         p++;
@@ -766,14 +680,9 @@ static void traffic(U now, int network) {
           item->tx = parse_u64(&p);
           if (item->rx != NA && item->tx != NA) {
             ok = 1;
-#ifndef METRICS_FIXTURE
-            item->id = block_diskseq(item->name);
-            (void)path;
-#else
             snprintf(path, sizeof path, ROOT "/sys/block/%s/diskseq",
                      item->name);
             item->id = number(path);
-#endif
           }
         }
       }
@@ -807,10 +716,9 @@ static void traffic(U now, int network) {
       } else
         row(page, "%s   Read %s/s   Write %s/s", item->name, rx, tx);
     }
-    if (!eol)
-      break;
-    cursor = eol + 1;
   }
+  if (opened)
+    proc_close(&reader, slot);
   if (network && fresh.n) {
     bytes(rx, total_rx);
     bytes(tx, total_tx);
@@ -821,18 +729,6 @@ static void traffic(U now, int network) {
   V[key] = valid && fresh.n ? down : NA;
   V[key + 1] = valid && fresh.n ? up : NA;
   *old = fresh;
-#ifndef METRICS_FIXTURE
-  if (!network) {
-    for (unsigned i = 0; i < block_cache.count;) {
-      if (!block_cache.dev[i].seen) {
-        close_fd(&block_cache.dev[i].fd);
-        block_cache.dev[i] = block_cache.dev[--block_cache.count];
-      } else {
-        i++;
-      }
-    }
-  }
-#endif
 }
 #include <mntent.h>
 #include <sys/statvfs.h>
@@ -1043,87 +939,47 @@ static void temperature(int fd, const char *chip, int channel, int gpu,
   snprintf(key, sizeof key, "temp%d_input", channel);
   emit_temp(fd, chip, channel, gpu, inode, now, p, amount(fd, key));
 }
-typedef struct {
-  char entry[256];
-  char chip[48];
-  ino_t inode;
-  int gpu;
-} ActiveChip;
-
 static void sensors(U now) {
   staging.page[PAGE_SENSORS].len = gpu_sensors.len = 0;
   staging.labels.alarm[0] = staging.labels.sensor[0] = 0;
   V[M_GPU_C] = V[M_CPU_C] = V[M_TEMP_ALARM] = V[M_ALARM_C] = V[M_LIMIT_C] = NA;
   DIR *d = opendir(ROOT "/sys/class/hwmon");
-  ActiveChip *list = NULL;
-  unsigned count = 0, cap = 0;
+  unsigned next = 0;
   int amd = 0;
   struct dirent *e;
   while (d && (e = readdir(d))) {
     if (strncmp(e->d_name, "hwmon", 5))
       continue;
-    int fd = subdirectory(d, e->d_name);
-    if (fd < 0)
+    DIR *hw = fdopendir(subdirectory(d, e->d_name));
+    if (!hw)
       continue;
+    int fd = dirfd(hw);
     char chip[48], power[48];
     if (!attribute(fd, "name", chip, sizeof chip)) {
-      close(fd);
+      closedir(hw);
       continue;
     }
     if (attribute(fd, "device/power/runtime_status", power, sizeof power) &&
         !strcmp(power, "suspended")) {
-      close(fd);
+      closedir(hw);
       continue;
     }
     struct stat st;
     ino_t inode = fstat(fd, &st) ? 0 : st.st_ino;
-    close(fd);
-    if (count == cap) {
-      unsigned next = cap ? cap * 2 : 16;
-      ActiveChip *grown = realloc(list, next * sizeof *grown);
-      if (!grown)
-        break;
-      list = grown;
-      cap = next;
-    }
     int gpu = !strcmp(chip, "amdgpu") && !amd;
-    ActiveChip cur = {.inode = inode, .gpu = gpu};
-    snprintf(cur.entry, sizeof cur.entry, "%s", e->d_name);
-    snprintf(cur.chip, sizeof cur.chip, "%s", chip);
-    if (gpu) {
+    if (gpu)
       amd = 1;
-      if (count > 0) {
-        list[count++] = list[0];
-        list[0] = cur;
-      } else {
-        list[count++] = cur;
-      }
-    } else {
-      list[count++] = cur;
-    }
-  }
-  if (d)
-    closedir(d);
-  unsigned next = 0;
-  for (unsigned i = 0; i < count; i++) {
-    ActiveChip *c = &list[i];
-    char path[320];
-    snprintf(path, sizeof path, ROOT "/sys/class/hwmon/%s", c->entry);
-    DIR *hw = opendir(path);
-    if (!hw)
-      continue;
-    int fd = dirfd(hw);
     struct dirent *a;
     while ((a = readdir(hw))) {
       int channel, used = 0;
       if (sscanf(a->d_name, "temp%d_input%n", &channel, &used) == 1 && used &&
           !a->d_name[used]) {
         Probe local = {0};
-        temperature(fd, c->chip, channel, c->gpu, c->inode, now,
+        temperature(fd, chip, channel, gpu, inode, now,
                     next < MAX_ROWS ? &probes[next++] : &local);
       }
     }
-    if (c->gpu) {
+    if (gpu) {
       U watts = amount(fd, "power1_average");
       if (watts == NA)
         watts = amount(fd, "power1_input");
@@ -1134,7 +990,8 @@ static void sensors(U now) {
     }
     closedir(hw);
   }
-  free(list);
+  if (d)
+    closedir(d);
   if (staging.battery[0])
     row(PAGE_SENSORS, "%s", staging.battery);
   if (!staging.page[PAGE_SENSORS].len)
@@ -1189,9 +1046,6 @@ void metrics_shutdown(void) {
   cache_enabled = -1;
   open_cached_fds = max_cached_fds = 0;
 #endif
-  free(proc_buf);
-  proc_buf = NULL;
-  proc_buf_cap = 0;
   staging.valid = 0;
 }
 
@@ -1259,10 +1113,5 @@ void metrics_collect(U now_ms, int reset) {
       row(PAGE_GPU, "%s", gpu_sensors.line[i]);
   if (V[M_CPU_C] != NA)
     row(PAGE_CPU, "Temperature   %lu C", V[M_CPU_C]);
-  if (proc_buf_cap > 1024 * 1024) {
-    free(proc_buf);
-    proc_buf = NULL;
-    proc_buf_cap = 0;
-  }
   staging.valid = 1;
 }

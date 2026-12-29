@@ -14,12 +14,15 @@ static int proc_refresh_windows(void) {
   return 1;
 }
 #endif
+#include <dirent.h>
 #include <errno.h>
+#include <limits.h>
 #include <poll.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <string.h>
 #include <sys/eventfd.h>
+#include <sys/resource.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -153,6 +156,18 @@ static void *collect(void *unused) {
   }
   return NULL;
 }
+static unsigned sampler_open_fds(void) {
+  DIR *d = opendir("/proc/self/fd");
+  if (!d)
+    return UINT_MAX;
+  unsigned n = 0;
+  struct dirent *e;
+  while ((e = readdir(d)))
+    if (e->d_name[0] >= '0' && e->d_name[0] <= '9')
+      n++;
+  closedir(d);
+  return n > 0 ? n - 1 : 0;
+}
 uint64_t vt_launch(uint64_t ms, uint64_t minutes) {
   if (wake >= 0)
     return 0;
@@ -168,15 +183,17 @@ uint64_t vt_launch(uint64_t ms, uint64_t minutes) {
   wake = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
   if (wake < 0)
     return 0;
-  ready = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
-  if (ready < 0) {
-    close(wake);
-    wake = -1;
-    return 0;
-  }
+  ready = -1;
+  struct rlimit rl;
+  unsigned used = sampler_open_fds();
+  if (getrlimit(RLIMIT_NOFILE, &rl) == 0 && used < rl.rlim_cur &&
+      rl.rlim_cur - used >= 16)
+    ready = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
   if (pthread_create(&worker, NULL, collect, NULL)) {
-    close(ready);
-    ready = -1;
+    if (ready >= 0) {
+      close(ready);
+      ready = -1;
+    }
     close(wake);
     wake = -1;
     return 0;

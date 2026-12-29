@@ -63,6 +63,11 @@ typedef struct {
   char name[96];
   cairo_surface_t *image;
 } Icon;
+typedef struct {
+  double sx, sy;
+  cairo_scaled_font_t *fonts[64];
+} FontSet;
+enum { FONT_SETS = 8 };
 static struct {
   Icon icons[ICON_COUNT];
   unsigned next_icon;
@@ -81,6 +86,8 @@ static struct {
   Frame frames[2], *drawing;
   cairo_t *ctx;
   cairo_scaled_font_t *fonts[64];
+  FontSet font_sets[FONT_SETS];
+  unsigned next_font_set;
   unsigned colours[10];
   char theme[PATH_MAX], config[PATH_MAX], family[256];
   struct timespec font_time;
@@ -96,6 +103,51 @@ static struct {
   U height;
 } host;
 
+static void clear_fonts(cairo_scaled_font_t *fonts[64]) {
+  for (int i = 0; i < 64; i++) {
+    if (fonts[i])
+      cairo_scaled_font_destroy(fonts[i]);
+    fonts[i] = NULL;
+  }
+}
+static void clear_all_fonts(void) {
+  clear_fonts(host.fonts);
+  for (int s = 0; s < FONT_SETS; s++) {
+    clear_fonts(host.font_sets[s].fonts);
+    host.font_sets[s].sx = host.font_sets[s].sy = 0;
+  }
+  host.next_font_set = 0;
+}
+static void switch_font_scale(double sx, double sy) {
+  if (host.sx > 0 && host.sy > 0) {
+    int dst = -1;
+    for (int s = 0; s < FONT_SETS; s++) {
+      if (host.font_sets[s].sx == host.sx && host.font_sets[s].sy == host.sy) {
+        dst = s;
+        break;
+      }
+      if (dst < 0 && host.font_sets[s].sx == 0)
+        dst = s;
+    }
+    if (dst < 0)
+      dst = (int)(host.next_font_set++ % FONT_SETS);
+    clear_fonts(host.font_sets[dst].fonts);
+    host.font_sets[dst].sx = host.sx;
+    host.font_sets[dst].sy = host.sy;
+    memcpy(host.font_sets[dst].fonts, host.fonts, sizeof host.fonts);
+    memset(host.fonts, 0, sizeof host.fonts);
+  } else {
+    clear_fonts(host.fonts);
+  }
+  for (int s = 0; s < FONT_SETS; s++) {
+    if (host.font_sets[s].sx == sx && host.font_sets[s].sy == sy) {
+      memcpy(host.fonts, host.font_sets[s].fonts, sizeof host.fonts);
+      memset(host.font_sets[s].fonts, 0, sizeof host.fonts);
+      host.font_sets[s].sx = host.font_sets[s].sy = 0;
+      return;
+    }
+  }
+}
 static bool reload_font(void) {
   struct stat st = {0};
   if (stat(host.config, &st))
@@ -122,6 +174,7 @@ static bool reload_font(void) {
   if (FcPatternGetString(match, FC_FAMILY, 0, &name) == FcResultMatch)
     snprintf(host.family, sizeof host.family, "%s", name);
   FcPatternDestroy(match);
+  clear_all_fonts();
   for (int i = 0; i < 2; i++) {
     host.frames[i].length = 0;
     host.frames[i].sx = 0;
@@ -306,9 +359,7 @@ static bool allocate(Frame *f, int width, int height) {
 void vt_finish(void) {
   if (host.ack)
     wl_callback_destroy(host.ack);
-  for (int i = 0; i < 64; i++)
-    if (host.fonts[i])
-      cairo_scaled_font_destroy(host.fonts[i]);
+  clear_all_fonts();
   for (int i = 0; i < ICON_COUNT; i++)
     if (host.icons[i].image)
       cairo_surface_destroy(host.icons[i].image);
@@ -430,11 +481,7 @@ U vt_begin(void) {
   double sx = (double)pw / width * host.zoom / 100.,
          sy = (double)ph / height * host.zoom / 100.;
   if (host.sx != sx || host.sy != sy) {
-    for (int i = 0; i < 64; i++) {
-      if (host.fonts[i])
-        cairo_scaled_font_destroy(host.fonts[i]);
-      host.fonts[i] = NULL;
-    }
+    switch_font_scale(sx, sy);
     malloc_trim(0);
     if (current_rss_kib() >= RSS_CAP_KIB) {
       unmap_frame(&host.frames[0]);
@@ -1176,6 +1223,8 @@ static U translate(SDL_Event e) {
 }
 
 U vt_event(U timeout_ms) {
+  if (vt_ready_fd && vt_ready_fd() < 0 && timeout_ms == 1000)
+    timeout_ms = 200;
   U deadline = SDL_GetTicks() + timeout_ms;
   for (;;) {
     SDL_Event e;
