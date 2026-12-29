@@ -115,6 +115,22 @@ int main(int argc, char **argv) {
       assert(rasterize(&frames[2]));
       verify(f, &frames[2]);
     }
+    host.sx = host.sy = 1.25;
+    clear_all_fonts();
+    for (int tick = 0; tick < 6; tick++) {
+      Frame *f = &host.frames[tick % 2];
+      if (tick == 2)
+        reclaim_memory(RSS_RECLAIM_KIB);
+      draw(f, tick);
+      assert(rasterize(f));
+      free(frames[2].ops);
+      frames[2].ops = NULL;
+      assert(rasterize(&frames[2]));
+      verify(f, &frames[2]);
+    }
+    host.band_bytes = BAND_BYTES;
+    free(host.tile);
+    host.tile = NULL;
     for (int i = 0; i < 2; i++) {
       unmap_frame(&host.frames[i]);
       free(host.frames[i].ops);

@@ -960,7 +960,8 @@ static bool same_windows(const Window *a, unsigned an, const Window *b,
     return false;
   for (unsigned i = 0; i < an; i++) {
     if (a[i].owner != b[i].owner || a[i].address != b[i].address ||
-        a[i].workspace != b[i].workspace || strcmp(a[i].name, b[i].name))
+        a[i].workspace != b[i].workspace || strcmp(a[i].name, b[i].name) ||
+        strcmp(a[i].title, b[i].title))
       return false;
   }
   return true;

@@ -292,8 +292,44 @@ static void reclaim_memory(size_t rss) {
       free(host.tile);
       host.tile = NULL;
       host.band_bytes = BAND_MIN_BYTES;
+      for (int i = 0; i < 2; i++) {
+        host.frames[i].length = 0;
+        host.frames[i].sx = 0;
+      }
     }
     malloc_trim(0);
+  }
+}
+static void try_map_frame(Frame *f, size_t rss) {
+  if (!f || f->pixels || f->fd < 0 || f->width <= 0 || f->height <= 0)
+    return;
+  Frame *sib = f == &host.frames[0]   ? &host.frames[1]
+               : f == &host.frames[1] ? &host.frames[0]
+                                      : NULL;
+  if (rss >= RSS_CAP_KIB) {
+    reclaim_memory(rss);
+    if (sib)
+      unmap_frame(sib);
+    return;
+  }
+  size_t avail = (RSS_CAP_KIB - rss) * 1024;
+  size_t per_buf = MAP_BUDGET / 2;
+  if (!sib || !sib->pixels)
+    avail /= 2;
+  if (avail < per_buf)
+    per_buf = avail;
+  int stride = f->width * 4;
+  int mrows = (int)(per_buf / (size_t)stride);
+  if (mrows > f->height)
+    mrows = f->height;
+  if (mrows > 0) {
+    size_t mbytes = (size_t)mrows * (size_t)stride;
+    void *p = mmap(NULL, mbytes, PROT_READ | PROT_WRITE, MAP_SHARED, f->fd, 0);
+    if (p != MAP_FAILED) {
+      f->pixels = p;
+      f->map_size = mbytes;
+      f->map_rows = mrows;
+    }
   }
 }
 static void discard(Frame *f) {
@@ -344,35 +380,7 @@ static bool allocate(Frame *f, int width, int height) {
     discard(f);
     return false;
   }
-  Frame *sib = f == &host.frames[0]   ? &host.frames[1]
-               : f == &host.frames[1] ? &host.frames[0]
-                                      : NULL;
-  size_t rss = current_rss_kib();
-  if (rss >= RSS_CAP_KIB) {
-    reclaim_memory(rss);
-    if (sib)
-      unmap_frame(sib);
-    return true;
-  }
-  size_t avail = (RSS_CAP_KIB - rss) * 1024;
-  size_t per_buf = MAP_BUDGET / 2;
-  if (!sib || !sib->pixels)
-    avail /= 2;
-  if (avail < per_buf)
-    per_buf = avail;
-  int stride = width * 4;
-  int mrows = (int)(per_buf / (size_t)stride);
-  if (mrows > height)
-    mrows = height;
-  if (mrows > 0) {
-    size_t mbytes = (size_t)mrows * (size_t)stride;
-    void *p = mmap(NULL, mbytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-    if (p != MAP_FAILED) {
-      f->pixels = p;
-      f->map_size = mbytes;
-      f->map_rows = mrows;
-    }
-  }
+  try_map_frame(f, current_rss_kib());
   return true;
 }
 
@@ -518,7 +526,11 @@ U vt_begin(void) {
     U now = SDL_GetTicks();
     if (now >= host.rss_check) {
       host.rss_check = now + 2000;
-      reclaim_memory(current_rss_kib());
+      size_t rss = current_rss_kib();
+      if (rss >= RSS_CAP_KIB)
+        reclaim_memory(rss);
+      else if (!frame->pixels && rss + 1024 < RSS_CAP_KIB)
+        try_map_frame(frame, rss);
     }
   }
   host.sx = sx;
