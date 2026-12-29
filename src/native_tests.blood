@@ -48,11 +48,11 @@ test "signal eligibility excludes session processes, groups, self and other owne
 }
 test "cross-owner ancestry never merges groups and partial CPU remains a lower bound"{
     let rows=Vec.new<Process>()
-    let index=Map.new<u64,u64>()
+    let index=Map.new<u64,Baseline>()
     for j in 0..3{
         rows.push(Process{pid:j+42,parent:42,app:j==0,start:100+j,state:83,name:"app",uid:if j==2{2}else{1},
             ticks:0,cpu:if j==0{360}else{std.u64.MAX},rss:100})
-        index.insert(j+42,j)
+        index.insert(j+42,Baseline{index:j,start:100+j,uid:rows[j].uid,ticks:0,io:0})
     }
     group_tasks(mut rows,index,1,2)
     assert rows.len()==4&&rows[3].members==2&&rows[3].partial
@@ -79,7 +79,7 @@ test "a fragmented focus event is reconciled once"{
 extern service Pixels {
     fn compare(a:u64,b:u64,n:u64)->i32="memcmp"
 }
-fn test_frame(mut ctx:Live,mut buffer:Buffer,step:u64,limit:u64) needs {Desktop,Wayland}{
+fn test_frame(mut ctx:Live,mut buffer:Buffer,step:u64,limit:u64) needs {FontSetup,Desktop,Wayland}{
     let ops=Vec.new<Paint>()
     box(mut ops,ctx,4,4,300,120,3)
     if step%2==0{box(mut ops,ctx,10,12,30,20,2)}
@@ -89,7 +89,7 @@ fn test_frame(mut ctx:Live,mut buffer:Buffer,step:u64,limit:u64) needs {Desktop,
     assert render_pixels(mut ctx,mut buffer,move ops,100,limit)
 }
 test "banded incremental Cairo frames match full redraws at native and fractional scales"{
-    provide {Desktop,Wayland,Pixels,Kernel}{
+    provide {FontSetup,Desktop,Wayland,Pixels,Kernel}{
         for width in [320u64,401]{
             let height=width/2
             let size=width*height*4
@@ -110,6 +110,12 @@ test "banded incremental Cairo frames match full redraws at native and fractiona
                 test_frame(mut ctx,mut retained,step,17*width*4)
                 test_frame(mut ctx,mut clean,step,size)
                 assert Pixels.compare(a,b,size)==0
+                if step>0{
+                    let r=retained.damaged
+                    assert r.bottom<height&&r.right<=width&&r.right>r.x
+                    test_frame(mut ctx,mut retained,step,17*width*4)
+                    assert retained.damaged.right==0
+                }
             }
         }
     }
@@ -131,14 +137,14 @@ test "proc counters reject malformed digits and overflowing totals"{
 }
 
 test "the matched monospace face survives scale changes and is released on reload"{
-    provide {Desktop}{
+    provide {FontSetup,Desktop}{
         let ctx=Live{}
         for i in 0..2{
             ctx.face=monospace()
             assert ctx.face!=0
             let face=ctx.face
             free_scaled_fonts(mut ctx)
-            assert ctx.face==face&&Desktop.face_status(face)==0
+            assert ctx.face==face&&FontSetup.face_status(face)==0
             free_fonts(mut ctx)
             assert ctx.face==0&&ctx.fonts.is_empty()
         }
@@ -255,7 +261,7 @@ test "device queue coalesces rapid samples and retains both ends through rollove
     let d=Delivery{}
     for j in 1..=920{
         for offset in [0u64,250,500,750]{
-            queue_flows(mut d,j*1000+offset,[Flow{network:true,key:"net",label:"All",a:j,b:offset}])
+            queue_flows(mut d,j*1000+offset,false,[Flow{network:true,key:"net",label:"All",a:j,b:offset}])
         }
     }
     assert d.frames.len()==901
@@ -373,4 +379,38 @@ test "malformed PCIe and memory readings remain unavailable"{
     gpu_memory(mut g,"VRAM",100,0,0)
     gpu_memory(mut g,"VRAM",101,100,0)
     assert g.vram==std.u64.MAX&&g.lines.is_empty()
+}
+
+test "quiet overview adapts only when regular monitoring can slow down"{
+    let app=create(parse_config(""))
+    assert adaptive_overview(app)
+    app.page=1;assert !adaptive_overview(app)
+    app.page=0;app.mode=.Search;assert !adaptive_overview(app)
+    app.mode=.Browse;app.config.notify=true;assert !adaptive_overview(app)
+    app.config.notify=false;app.config.period=250;assert !adaptive_overview(app)
+    let fixed=parse_config("adaptive_sampling = false")
+    assert !fixed.invalid&&!parse_config(serialize(fixed,false)).adaptive
+    assert !adaptive_overview(create(move fixed))
+    let values=Vec.filled<u64>(32,std.u64.MAX)
+    assert !quiet_sample(values)
+    values[0]=14;assert quiet_sample(values)
+    values[0]=15;assert !quiet_sample(values)
+    values[0]=10;values[2]=30;assert !quiet_sample(values)
+    values[2]=0;values[9]=100;assert !quiet_sample(values)
+    values[9]=0;values[10]=500;assert !quiet_sample(values)
+}
+test "adaptive cadence survives an inbox swap and leaves suspension gaps blank"{
+    let ctx=Live{}
+    let a=test_point(1000);a.period=1000
+    let b=test_point(3000);b.period=2000
+    let lock=std.sync.Mutex.new(Delivery{adaptive:true,points:[move a,move b]})
+    assert acquire(mut ctx,lock)==1
+    assert std.sync.Mutex.into_inner(move lock).adaptive
+    assert recent(ctx,0,1)!=std.u64.MAX
+    let trend=Trend{}
+    record_pair(mut trend,Dot{slow:true,at:3000,a:45},60)
+    assert pair_at(trend,3000,1,1000).a==45
+    assert pair_at(trend,4000,0,1000).a==std.u64.MAX
+    append_point(mut ctx,test_point(63000))
+    assert recent(ctx,0,20)==std.u64.MAX
 }

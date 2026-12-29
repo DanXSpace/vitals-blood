@@ -130,5 +130,9 @@ fn report(probe:Probe)->u8 needs {Wayland,std.sys.Stdio,std.sys.Env}{
     gaps.sort_by(|a:u64,b:u64|->std.Ordering{if a<b{.Less}else if a>b{.Greater}else{.Equal}})
     std.sys.Stdio.eprintln("frames=${probe.frames.len()} lost=$lost unresolved=$pending changed=$changed fps=${changed/3} widths=$sizes p50_us=${gaps[gaps.len()/2]/1000} p95_us=${gaps[gaps.len()*95/100]/1000}")
     if (std.os.env("PRESENT_RESIZE") ?? "")!=""&&sizes<360{return 1}
+    // A single boundary frame can fall outside the three-second window.
+    if (std.os.env("VITALS_PRESENT_GATE") ?? "")=="1"{
+        if clock!=2||birth==0||birth>=first||first-birth>=40000000||changed<897{return 1}
+    }
     if changed>=360&&pending==0{0}else{1}
 }

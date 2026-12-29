@@ -8,7 +8,7 @@ struct Process {
     app:bool=false,root:u64=0,members:u64=1,group:bool=false,partial:bool=false,actions:u64=0,
     windows:Vec<Window> = []
 }
-@derive(Copy) struct Baseline {app:bool=false,start:u64,uid:u64,ticks:u64,io:u64}
+@derive(Copy) struct Baseline {index:u64,app:bool=false,start:u64,uid:u64,ticks:u64,io:u64}
 struct Previous {clients:Vec<Window> = [],time:u64=0,rows:Map<u64,Baseline> = Map.new<u64,Baseline>()}
 fn field(ctx:Live,i:u64,k:u64)->u64{proc_field(ctx,i,k,0)}
 fn proc_field(ctx:Live,i:u64,k:u64,j:u64)->u64{
@@ -37,7 +37,10 @@ fn eligible(p:Process,uid:u64,pid:u64)->u64{
     mask+=192
     if p.pid<=1||p.pid==pid||p.state==90||p.state==88{return mask}
     let name=lower(p.name)
-    for protected in ["hyprland", "systemd", "systemd-logind", "dbus-daemon", "dbus-broker", "dbus-broker-lau", "hyprlock", "hypridle", "swaylock", "wayland", "gnome-shell", "kwin_wayland", "sway", "uwsm", "login", "greetd", "ssh-agent", "xwayland", "polkitd", "seatd", "xdg-desktop-por", "xdg-document-po", "pipewire", "wireplumber", "omarchy-shell", "quickshell", "start-hyprland", "gnome-keyring-d", "pipewire-pulse", "omarchy-hyprlan", "flatpak-session", "systemd-oomd", "systemd-resolve", "dbus-launch", "gcr-ssh-agent", "xdg-permission-"]{if name==protected{return mask}}
+    match name{
+        "hyprland"|"systemd"|"systemd-logind"|"dbus-daemon"|"dbus-broker"|"dbus-broker-lau"|"hyprlock"|"hypridle"|"swaylock"|"wayland"|"gnome-shell"|"kwin_wayland"|"sway"|"uwsm"|"login"|"greetd"|"ssh-agent"|"xwayland"|"polkitd"|"seatd"|"xdg-desktop-por"|"xdg-document-po"|"pipewire"|"wireplumber"|"omarchy-shell"|"quickshell"|"start-hyprland"|"gnome-keyring-d"|"pipewire-pulse"|"omarchy-hyprlan"|"flatpak-session"|"systemd-oomd"|"systemd-resolve"|"dbus-launch"|"gcr-ssh-agent"|"xdg-permission-"=>return mask,
+        _=>{}
+    }
     mask+6+if p.state==84{16}else{8}
 }
 // Parse counters directly in the reusable pread buffer. Only the command
@@ -120,11 +123,14 @@ fn handle_budget()->u64 needs {Kernel}{
 }
 fn scan_tasks(socket:str,mut handles:Handles,mut old:Previous,stamp:u64)->Vec<Process> needs {Kernel,std.sys.Fs,Ipc}{
     let rows=Vec.with_capacity<Process>(old.rows.len()+32)
-    let index=Map.with_capacity<u64,u64>(old.rows.len()+32)
-    let users=Map.new<u64,str>()
-    for line in file("/etc/passwd").lines(){
-        let w=line.split(":")
-        if w.len()>2{users.insert(number(w[2]),w[0].clone())}
+    let stamp_db=modified(terminated("/etc/passwd"))
+    if stamp_db==(0,0,0)||stamp_db!=handles.accounts{
+        let users=Map.new<u64,str>()
+        for line in file("/etc/passwd").lines(){
+            let w=line.split(":")
+            if w.len()>2{users.insert(number(w[2]),w[0].clone())}
+        }
+        handles.users=move users;handles.accounts=stamp_db
     }
     let next=Map.with_capacity<u64,Baseline>(old.rows.len()+32)
     let elapsed=sub(stamp,old.time)
@@ -144,7 +150,7 @@ fn scan_tasks(socket:str,mut handles:Handles,mut old:Previous,stamp:u64)->Vec<Pr
         else if Kernel.stats(terminated("/proc/$id/stat"),mut st)==0{p.uid=st[3]/4294967296}
         if p.uid==std.u64.MAX{retire(h);continue}
         h.kernel=p.kernel&&p.uid==0
-        p.user=users.get_cloned(p.uid) ?? "${p.uid}"
+        p.user=handles.users.get_cloned(p.uid) ?? "${p.uid}"
         let io=std.u64.MAX
         if p.uid!=uid||h.born!=p.start{close_fd(h.io);h.io= -1}
         h.born=p.start
@@ -158,8 +164,7 @@ fn scan_tasks(socket:str,mut handles:Handles,mut old:Previous,stamp:u64)->Vec<Pr
                 if bps!=std.u64.MAX{p.io=bps/1024}
             }
         }
-        next.insert(pid,Baseline{start:p.start,uid:p.uid,ticks:p.ticks,io})
-        index.insert(pid,rows.len())
+        next.insert(pid,Baseline{index:rows.len(),start:p.start,uid:p.uid,ticks:p.ticks,io})
         rows.push(move p)
     }
     clear_handles(mut handles)
@@ -168,15 +173,16 @@ fn scan_tasks(socket:str,mut handles:Handles,mut old:Previous,stamp:u64)->Vec<Pr
     let clients=windows(socket,false)
     old.clients=clients.clone()
     for win in move clients{
-        let .Some(i)=index.get_cloned(win.pid) else{continue}
+        let .Some(row)=old.rows.get_cloned(win.pid) else{continue}
+        let i=row.index
         if same_task(rows[i]){rows[i].app=true;rows[i].windows.push(move win)}
     }
     for p in rows{if p.app{let .Some(item)=old.rows.get_cloned(p.pid) else{continue};item.app=true;old.rows.insert(p.pid,item)}}
-    group_tasks(mut rows,index,uid,own_pid)
+    group_tasks(mut rows,old.rows,uid,own_pid)
     proportional(mut rows,uid)
     rows
 }
-fn group_tasks(mut rows:Vec<Process>,index:Map<u64,u64>,uid:u64,own_pid:u64){
+fn group_tasks(mut rows:Vec<Process>,index:Map<u64,Baseline>,uid:u64,own_pid:u64){
     let n=rows.len()
     let groups=Map.new<u64,u64>()
     for i in 0..n{
@@ -187,11 +193,16 @@ fn group_tasks(mut rows:Vec<Process>,index:Map<u64,u64>,uid:u64,own_pid:u64){
         groups.insert(g.pid,rows.len())
         rows.push(move g)
     }
+    if groups.len()==0{
+        for p in mut rows{let mask=eligible(p,uid,own_pid);p.actions=mask}
+        return
+    }
     for i in 0..n{
         let root=i
         for depth in 0..64{
             if rows[root].app{break}
-            let .Some(parent)=index.get_cloned(rows[root].parent) else{break}
+            let .Some(item)=index.get_cloned(rows[root].parent) else{break}
+            let parent=item.index
             if rows[parent].uid!=rows[i].uid||rows[parent].start>rows[i].start{break}
             root=parent
         }
@@ -264,7 +275,10 @@ fn perform(tasks:Vec<Process>,i:u64,j:u64,op:u64)->(u64,str) needs {Desktop,Kern
 }
 
 @derive(Copy) struct Handle {stat:i32= -1,io:i32= -1,kernel:bool=false,born:u64=0}
-struct Handles {by_pid:Map<u64,Handle> = Map.new<u64,Handle>()}
+fn empty_stamp()->(u64,u64,u64){(0,0,0)}
+struct Handles {
+    accounts:(u64,u64,u64)=empty_stamp(),users:Map<u64,str> = Map.new<u64,str>(),
+    by_pid:Map<u64,Handle> = Map.new<u64,Handle>()}
 fn retire(h:Handle) needs {Kernel}{close_fd(h.stat);close_fd(h.io)}
 fn clear_handles(mut h:Handles) needs {Kernel}{
     for pair in h.by_pid.entries(){let (_,item)=pair;retire(item)}
@@ -306,4 +320,10 @@ fn proportional(mut rows:Vec<Process>,uid:u64) needs {Kernel,std.sys.Fs}{
         }
         rows[j].pss=total
     }
+}
+
+fn modified(path:Vec<u8>)->(u64,u64,u64) needs {Kernel}{
+    let st=Vec.filled<u64>(20,0)
+    if Kernel.stats(path,mut st)!=0{return (0,0,0)}
+    (st[1],st[11],st[12])
 }

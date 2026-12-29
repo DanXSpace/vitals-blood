@@ -7,7 +7,7 @@ fn preferences() -> Config needs {std.sys.Env,std.sys.Fs} {
 }
 
 fn needs_details(app:App)->bool{app.page==4||(app.page==6&&app.previous==0)}
-fn session(move config:Config,face:u64,window:u64,mut screen:Screen,lock:std.sync.Mutex<Delivery>,ready:i32,control:i32,pci:i32) needs {Desktop,Wayland,Startup,Kernel,Ipc,std.sys.Fs,std.sys.Env}{
+fn session(move config:Config,face:u64,window:u64,mut screen:Screen,lock:std.sync.Mutex<Delivery>,ready:i32,control:i32,pci:i32) needs {Desktop,Wayland,Startup,FontSetup,Kernel,Ipc,std.sys.Fs,std.sys.Env}{
     let ctx=Live{login:Login{start:login_start(),uid:Kernel.uid().to_u64()},face,window,period:config.period,span:config.minutes*60000,palette:palette()}
     defer free_fonts(mut ctx)
     defer clear_icons(mut ctx)
@@ -27,6 +27,7 @@ fn session(move config:Config,face:u64,window:u64,mut screen:Screen,lock:std.syn
     let notices=Notices{}
     let dirty=true
     let first=true
+    let restore:u64=0
     let theme=now(1)+500
     loop{
         if app.paused{
@@ -101,8 +102,9 @@ fn session(move config:Config,face:u64,window:u64,mut screen:Screen,lock:std.syn
         if dirty&&app.ready&&!app.hidden{
             if app.mode==.Inspect||app.mode==.Confirm{ctx.seen=false}
             dirty=!render(mut ctx,mut app,mut screen)
-            if first&&!dirty{first=false;release_startup_pages()}
+            if first&&!dirty{first=false;release_startup_pages(false);restore=now(1)+12000}
         }
+        if restore!=0&&now(1)>=restore{release_startup_pages(true);restore=0}
         if !first&&placed!=compact{
             mini_layout(socket_path(),mut mini,compact)
             placed=compact
@@ -115,7 +117,7 @@ fn session(move config:Config,face:u64,window:u64,mut screen:Screen,lock:std.syn
                 wake(pci)
             }
         }
-        let delay:u64=if app.hidden{1500}else if dirty||app.transition>0{12}else{500}
+        let delay:u64=if app.hidden{15000}else if dirty||app.transition>0{12}else{500}
         let e=wait_event(mut ctx,screen,ready,delay)
         ctx.seen=!dirty&&(screen.ack==0||Wayland.data(screen.ack)==0)
         if e==0{
@@ -132,6 +134,7 @@ fn session(move config:Config,face:u64,window:u64,mut screen:Screen,lock:std.syn
         }
         if e>=20000000000&&app.graph.w==0{continue}
         let editing=app.mode==.Settings
+        let adaptive=adaptive_overview(app)
         let watched=thread_request(app)
         let prior=needs_details(app)
         let paused=app.paused
@@ -143,6 +146,10 @@ fn session(move config:Config,face:u64,window:u64,mut screen:Screen,lock:std.syn
                 lock.with {mut d=>d.period=ctx.period}
                 wake(control)
             }
+        }
+        if adaptive!=adaptive_overview(app){
+            lock.with {mut d=>d.adaptive=adaptive_overview(app)}
+            wake(control)
         }
         let target=thread_request(app)
         if watched!=target{
@@ -160,7 +167,12 @@ fn session(move config:Config,face:u64,window:u64,mut screen:Screen,lock:std.syn
         dirty=true
     }
 }
-fn run()->u8 needs {Nv,std.tasks.Tasks,Notify,Desktop,Wayland,Startup,Kernel,Ipc,std.sys.Fs,std.sys.Env}{
+fn run()->u8 needs {Nv,std.tasks.Tasks,Notify,Desktop,Wayland,Startup,FontSetup,Kernel,Ipc,std.sys.Fs,std.sys.Env}{
+    // glibc M_ARENA_MAX. Keep a separate arena available for the sampler
+    // without retaining one for every short-lived startup task.
+    let _=Startup.allocator(-8,2)
+    // Start file readahead for the renderer while SDL and the sampler initialize.
+    let _=Startup.each_image(Startup.image_callback(),std.u64.MAX-1)
     let cfg=preferences()
     if std.os.args().contains("--compact"){cfg.compact=true}
     let control=Kernel.event(0,0x80800)
@@ -169,10 +181,40 @@ fn run()->u8 needs {Nv,std.tasks.Tasks,Notify,Desktop,Wayland,Startup,Kernel,Ipc
     // F_DUPFD_CLOEXEC is best effort. Close the duplicate immediately.
     let budget=handle_budget()
     if control>=0&&budget>0{close_fd(Kernel.duplicate(control,1030,(budget*2+16).to_i32()))}
+    let ready=Kernel.event(0,0x80800)
+    defer close_fd(ready)
+    if control<0||ready<0{return 2}
+    let period=cfg.period
+    let socket=socket_path()
+    let pci=if std.tasks.Tasks.width()>1{Kernel.event(0,0x80800)}else{-1}
+    defer close_fd(pci)
+    let lock=std.sync.Mutex.new(Delivery{adaptive:cfg.adaptive&&!cfg.notify&&cfg.period==1000})
+    let status:u8=0
+    scope{
+        let job=fork {worker(socket,lock,period,control,ready)}
+        status=desktop_session(move cfg,lock,ready,control,pci)
+        lock.with {mut d=>d.quit=true}
+        wake(control)
+        std.tasks.Task.join_ok(move job)
+    }
+    let _=std.sync.Mutex.into_inner(move lock)
+    status
+}
+fn desktop_session(move cfg:Config,lock:std.sync.Mutex<Delivery>,ready:i32,control:i32,pci:i32)->u8 needs {Desktop,std.tasks.Tasks,Notify,Nv,Wayland,Startup,FontSetup,Kernel,Ipc,std.sys.Fs,std.sys.Env}{
     let _=Desktop.hint(c"SDL_VIDEO_DRIVER",c"wayland",2)
     let _=Desktop.hint(c"SDL_VIDEO_WAYLAND_ALLOW_LIBDECOR",c"0",2)
     let _=Desktop.hint(c"SDL_APP_ID",c"vitals-blood",2)
-    if !Desktop.init(32){return 1}
+    let face:u64=0
+    let ok=false
+    if std.tasks.Tasks.width()>1{
+        scope{
+            let font=fork {monospace()}
+            ok=Desktop.init(32)
+            face=std.tasks.Task.join_ok(move font)
+        }
+    }else{ok=Desktop.init(32);face=monospace()}
+    defer {if face!=0{Desktop.free_face(face)}}
+    if !ok{return 1}
     defer Desktop.quit()
     let window=Desktop.window(c"Vitals for Omarchy",if cfg.compact{360}else{1040},if cfg.compact{224}else{720},0x2020)
     if window==0{return 1}
@@ -184,36 +226,15 @@ fn run()->u8 needs {Nv,std.tasks.Tasks,Notify,Desktop,Wayland,Startup,Kernel,Ipc
     if shm==0{return 1}
     let screen=Screen{display,shm,buffers:[Buffer{},Buffer{}]}
     defer release_screen(mut screen)
-    let ready=Kernel.event(0,0x80800)
-    defer close_fd(ready)
-    if control<0||ready<0{return 2}
-    release_startup_pages()
-    let face=monospace()
-    release_startup_pages()
-    let period=cfg.period
-    let socket=socket_path()
-    let pci=if std.tasks.Tasks.width()>1{Kernel.event(0,0x80800)}else{-1}
-    defer close_fd(pci)
-    let lock=std.sync.Mutex.new(Delivery{})
     scope{
-        let job=fork {worker(socket,lock,period,control,ready)}
         let bus=fork {if pci>=0{auxiliary_worker(lock,pci,ready)}}
-        session(move cfg,face,window,mut screen,lock,ready,control,pci)
+        session(move cfg,std.mem.replace(mut face,0),window,mut screen,lock,ready,control,pci)
         lock.with {mut d=>d.quit=true}
-        wake(control)
         if pci>=0{wake(pci)}
         std.tasks.Task.join_ok(move bus)
-        std.tasks.Task.join_ok(move job)
     }
-    let _=std.sync.Mutex.into_inner(move lock)
     0
 }
 pub fn main()->u8{
-    provide {std.Unsafe}{provide {Nv,Notify,std.sys.Host,std.tasks.PoolTasks,Startup,Desktop,Kernel,Wayland,Ipc}{run()}}
-}
-
-fn modified(path:Vec<u8>)->(u64,u64,u64) needs {Kernel}{
-    let st=Vec.filled<u64>(20,0)
-    if Kernel.stats(path,mut st)!=0{return (0,0,0)}
-    (st[1],st[11],st[12])
+    provide {std.Unsafe}{provide {Nv,Notify,std.sys.Host,std.tasks.PoolTasks,Startup,FontSetup,Desktop,Kernel,Wayland,Ipc}{run()}}
 }

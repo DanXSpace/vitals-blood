@@ -58,8 +58,8 @@ fn bind_shm(display:u64)->u64 needs {Wayland}{
     if Wayland.listen(p,Wayland.callback(),shm,0)!=0||Wayland.roundtrip(display)<0{return 0}
     Wayland.data(p)
 }
-struct Buffer {prev:Vec<Paint> = [],palette:Vec<u64> = [],zoom:u64=0,proxy:u64=0,fd:i32= -1,w:u64=0,h:u64=0}
-struct Screen {display:u64,shm:u64,ack:u64=0,zoom:u64=100,buffers:Vec<Buffer>}
+struct Buffer {damaged:Bounds=Bounds{x:0,y:0,right:0,bottom:0},prev:Vec<Paint> = [],palette:Vec<u64> = [],zoom:u64=0,proxy:u64=0,fd:i32= -1,w:u64=0,h:u64=0}
+struct Screen {last:u64=2,display:u64,shm:u64,ack:u64=0,zoom:u64=100,buffers:Vec<Buffer>}
 fn discard(mut b:Buffer) needs {Wayland,Kernel}{
     if b.proxy!=0{let _=request(b.proxy,0,0,1,[0])}
     close_fd(b.fd)
@@ -88,7 +88,7 @@ fn allocate(mut b:Buffer,shm:u64,w:u64,h:u64)->bool needs {Wayland,Kernel}{
     b.w=w;b.h=h;b.proxy=p
     true
 }
-fn render(mut ctx:Live,mut app:App,mut screen:Screen) ->bool needs {Desktop,Wayland,Kernel,Ipc,std.sys.Fs,std.sys.Env}{
+fn render(mut ctx:Live,mut app:App,mut screen:Screen) ->bool needs {FontSetup,Desktop,Wayland,Kernel,Ipc,std.sys.Fs,std.sys.Env}{
     let surface=Desktop.pointer(Desktop.props(ctx.window),c"SDL.window.wayland.surface",0)
     let w:Vec<i32> = [0];let h:Vec<i32> = [0]
     let pw:Vec<i32> = [0];let ph:Vec<i32> = [0]
@@ -116,7 +116,11 @@ fn render(mut ctx:Live,mut app:App,mut screen:Screen) ->bool needs {Desktop,Wayl
     }
     Wayland.set(buffer,buffer)
     let _=request(surface,1,0,0,[buffer,0,0])
-    let _=request(surface,2,0,0,[0,0,2147483647,2147483647])
+    if screen.last==index&&Wayland.version(surface)>=4{
+        let r=screen.buffers[index].damaged
+        if r.right>r.x&&r.bottom>r.y{let _=request(surface,9,0,0,[r.x,r.y,r.right-r.x,r.bottom-r.y])}
+    }else{let _=request(surface,2,0,0,[0,0,2147483647,2147483647])}
+    screen.last=index
     let _=request(surface,6,0,0,[0])
     let _=Wayland.flush(screen.display)
     true

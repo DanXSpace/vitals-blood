@@ -116,6 +116,8 @@ Keep the monitoring engine independent of the desktop. Collectors supply timesta
 | Desktop | Window, focus and workspace changes with reconciliation after reconnect | Event-driven |
 | Battery | System battery level and charging state, ignoring peripheral batteries | Low-frequency sampling |
 
+The table gives the regular cadence. At the default refresh setting a quiet Overview may use two seconds for activity and four seconds for process and sensor scans. Offer a fixed-rate option. Keep the regular cadence on detail pages and when desktop notifications are enabled. Other hidden windows may sleep for a minute, with an immediate refresh on return.
+
 Use elapsed observation time for rates. Wait for two compatible samples before displaying a rate. Rebaseline after counter resets, device replacement or resume. Preserve missing, inaccessible and stale states separately from measured zero. Isolate failures, retry collectors and rediscover hardware without restarting the application. Hidden windows sample less often and avoid unnecessary rendering. Suspend collection during system sleep.
 
 Compute used memory as total less available. Show cache separately. Prefer proportional memory where practical and label summed resident memory explicitly when used. System CPU utilisation spans all logical CPUs. Application CPU usage treats one busy logical CPU as 100%. Record units and measurement scope wherever ambiguity would affect an investigation.

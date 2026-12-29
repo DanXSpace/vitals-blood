@@ -47,7 +47,7 @@ fn rgb_hex(rgb:u64)->str{
     out
 }
 struct Config {
-    compact:bool=false,growth_mib:u64=16,notify:bool=false,cpu_limit:u64=90,memory_stall:u64=1,io_stall:u64=5,disk_limit:u64=10,hold:u64=0
+    adaptive:bool=true,compact:bool=false,growth_mib:u64=16,notify:bool=false,cpu_limit:u64=90,memory_stall:u64=1,io_stall:u64=5,disk_limit:u64=10,hold:u64=0
     unit:u64=0,workspace_panel:bool=true,sparks:bool=true,kernel:bool=true,reverse:bool=false
     colours:Vec<u64> = Vec.filled<u64>(7,std.u64.MAX)
     font:u64=14,period:u64=1000,minutes:u64=15,sort:u64=0
@@ -68,6 +68,7 @@ fn parse_config(data:str)->Config {
         if k=="font_size" && n>=11 && n<=26 {c.font=n}
         else if k=="refresh_interval_ms" && n>=250 && n<=10000 {c.period=n}
         else if k=="history_minutes" && n>=1 && n<=15 {c.minutes=n}
+        else if k=="adaptive_sampling"&&flag{c.adaptive=v=="true"}
         else if k=="compact"&&flag{c.compact=v=="true"}
         else if k=="desktop_notifications"&&flag{c.notify=v=="true"}
         else if k=="cpu_limit"&&n>=1&&n<=99{c.cpu_limit=n}

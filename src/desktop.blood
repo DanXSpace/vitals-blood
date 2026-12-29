@@ -1,5 +1,5 @@
 namespace vitals
-extern service Desktop {
+shareable extern service FontSetup {
     fn config()->u64="FcInitLoadConfigAndFonts"
     fn destroy_config(config:u64)="FcConfigDestroy"
     fn pattern(name:std.ffi.CStr)->u64="FcNameParse"
@@ -8,7 +8,10 @@ extern service Desktop {
     fn defaults(config:u64,pattern:u64)="FcConfigSetDefaultSubstitute"
     fn match_font(config:u64,pattern:u64,@ptr mut result:[i32])->u64="FcFontMatch"
     fn face(pattern:u64)->u64="cairo_ft_font_face_create_for_pattern"
+    fn discard_face(face:u64)="cairo_font_face_destroy"
     fn face_status(face:u64)->i32="cairo_font_face_status"
+}
+extern service Desktop {
     fn use_face(cr:u64,face:u64)="cairo_set_font_face"
     fn free_face(face:u64)="cairo_font_face_destroy"
     fn load_png(@ptr path:[u8])->u64="cairo_image_surface_create_from_png"
@@ -243,21 +246,21 @@ fn free_scaled_fonts(mut ctx:Live) needs {Desktop}{
 }
 
 // Keep the resolved face, releasing the index of all installed fonts.
-fn monospace()->u64 needs {Desktop}{
-    let config=Desktop.config()
+fn monospace()->u64 needs {FontSetup}{
+    let config=FontSetup.config()
     if config==0{return 0}
-    defer Desktop.destroy_config(config)
-    let request=Desktop.pattern(c"monospace")
+    defer FontSetup.destroy_config(config)
+    let request=FontSetup.pattern(c"monospace")
     if request==0{return 0}
-    defer Desktop.destroy_pattern(request)
-    if Desktop.substitute(config,request,0)==0{return 0}
-    Desktop.defaults(config,request)
+    defer FontSetup.destroy_pattern(request)
+    if FontSetup.substitute(config,request,0)==0{return 0}
+    FontSetup.defaults(config,request)
     let result:Vec<i32> = [0]
-    let pattern=Desktop.match_font(config,request,mut result)
+    let pattern=FontSetup.match_font(config,request,mut result)
     if pattern==0{return 0}
-    defer Desktop.destroy_pattern(pattern)
-    let face=Desktop.face(pattern)
-    if Desktop.face_status(face)!=0{Desktop.free_face(face);return 0}
+    defer FontSetup.destroy_pattern(pattern)
+    let face=FontSetup.face(pattern)
+    if FontSetup.face_status(face)!=0{FontSetup.discard_face(face);return 0}
     face
 }
 fn graph_palette(mut colours:Vec<u64>,overrides:Vec<u64>){

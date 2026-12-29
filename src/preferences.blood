@@ -14,6 +14,7 @@ fn serialize(c:Config,layout:bool)->str{
         let sort=sort_names()[c.sort].clone()
         let unit=units()[c.unit].clone()
         lines.push("font_size = ${c.font}")
+        lines.push("adaptive_sampling = ${c.adaptive}")
         lines.push("refresh_interval_ms = ${c.period}")
         lines.push("history_minutes = ${c.minutes}")
         lines.push("compact = ${c.compact}")

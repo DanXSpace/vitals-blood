@@ -3,14 +3,20 @@ extern service Startup {
     fn each_image(func:std.ffi.CFn<fn(u64,u64,u64)->i32>,data:u64)->i32="dl_iterate_phdr"
     @c_symbol("vitals_trim")
     fn image_callback()->std.ffi.CFn<fn(u64,u64,u64)->i32>
+    fn allocator(option:i32,value:i32)->i32="mallopt"
     fn trim_heap(pad:u64)->i32="malloc_trim"
     fn advise(addr:u64,size:u64,kind:i32)->i32="madvise"
 }
 
-// Linux x86-64. After desktop setup, font matching and first paint, return cold library
-// pages once per phase. The loader keeps the mappings and the kernel can
-// fault them back from their files. Never do this in the sampling loop.
-fn release_startup_pages() needs {Kernel,Startup}{
+// Linux x86-64. Bound fault-around while the first live updates bring
+// hot code back in. Restore normal readahead and coalesce the temporary
+// mappings after warm-up. Neither pass runs on a sampling deadline.
+fn release_startup_pages(restore:bool) needs {Kernel,Startup}{
+    if restore{
+        let _=Startup.each_image(Startup.image_callback(),std.u64.MAX)
+        let _=Startup.trim_heap(0)
+        return
+    }
     let fd=Kernel.open(terminated("/proc/self/pagemap"),0x80000)
     if fd>=0{
         let _=Startup.each_image(Startup.image_callback(),fd.to_u64())
@@ -40,7 +46,14 @@ pub fn trim_image(info:u64,size:u64,fd:u64)->i32{
         let v=Vec.filled<u64>(4,0)
         let _=Wayland.copy(mut v,info,32)
         let path=c_text(v[1],512)
-        if !path.starts_with("/usr/lib/")&&!path.starts_with("/lib/"){return 0}
+        let tune=path.is_empty()||path.contains("/libSDL3.so")||path.contains("/libc.so")||
+            path.contains("/libm.so")||path.contains("/libcairo.so")||
+            path.contains("/libfreetype.so")||path.contains("/libpixman-1.so")
+        let auxiliary=path.contains("/libdbus-1.so")||path.contains("/libpng16.so")||path.contains("/libz.so")||path.contains("/libxkbcommon.so")||path.contains("/libfontconfig.so")
+        let prefetch=fd==std.u64.MAX-1
+        if prefetch{
+            if !tune||path.contains("/libc.so"){return 0}
+        }else if !path.is_empty()&&!path.starts_with("/usr/lib/")&&!path.starts_with("/lib/"){return 0}
         let p=Vec.filled<u64>(7,0)
         for i in 0..(v[3]%65536){
             let _=Wayland.copy(mut p,v[2]+i*56,56)
@@ -50,11 +63,30 @@ pub fn trim_image(info:u64,size:u64,fd:u64)->i32{
             if p[0]%4294967296!=1||(flags!=4&&flags!=5)||p[5]!=p[4]{continue}
             let addr=v[0]+p[2]
             if addr%4096!=0||p[4]==0||p[4]>16777216{continue}
+            let narrow=(tune||auxiliary)&&p[4]>=65536&&p[4]<=4194304
+            if prefetch{
+                if narrow&&flags==5{let _=Startup.advise(addr,p[4],3)}
+                continue
+            }
+            if fd==std.u64.MAX{
+                if narrow{let _=Startup.advise(addr,p[4],0)}
+                continue
+            }
             let bytes=((p[4]+4095)/4096)*8
             let entries=Vec.filled<u8>(bytes,0)
             if Kernel.pread(fd.to_i32(),mut entries,bytes,(addr/4096*8).to_i64())!=bytes.to_i64(){continue}
             // MADV_DONTNEED is best effort. A rejected hint leaves the mapping intact.
-            if file_pages(entries){let _=Startup.advise(addr,p[4],4)}
+            if !file_pages(entries){continue}
+            if narrow{
+                // Alternate MADV_RANDOM with normal pages to limit speculative
+                // mapping to one page per fault. No access permissions change.
+                let at:u64=0
+                while at<p[4]{
+                    if Startup.advise(addr+at,4096,1)!=0{break}
+                    at+=8192
+                }
+            }
+            let _=Startup.advise(addr,p[4],4)
         }
         0
     }

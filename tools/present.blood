@@ -8,15 +8,17 @@ fn instrument(dir:str) needs {std.sys.Fs,std.sys.Process,std.sys.Stdio} fails {s
     patch("$dir/main.blood","let e=wait_event(mut ctx,screen,ready,delay)","let probe=std.mem.replace(mut screen.probe,Probe{source:0,start:0,feedback:0})\n        let e=next_input(mut probe,mut ctx,screen,ready)\n        screen.probe=move probe")?
     patch("$dir/main.blood","let screen=Screen{display","let probe=setup(display)\n    if probe.source==0{return 77}\n    let screen=Screen{probe:move probe,display")?
     patch("$dir/main.blood","needs {Nv,std.tasks.Tasks,","needs {Nv,std.sys.Stdio,std.tasks.Tasks,")?
+    patch("$dir/main.blood","->u8 needs {Desktop,std.tasks.Tasks,Notify,","->u8 needs {std.sys.Stdio,Desktop,std.tasks.Tasks,Notify,")?
     patch("$dir/main.blood","    0\n}\npub fn main","    report(screen.probe)\n}\npub fn main")?
 }
-fn present(tmp:str) needs {OS,std.sys.Process,std.sys.Env,std.sys.Stdio,std.sys.Fs} fails {std.sys.IoError}{
+fn present(tmp:str,strict:bool) needs {OS,std.sys.Process,std.sys.Env,std.sys.Stdio,std.sys.Fs} fails {std.sys.IoError}{
+    if strict{assert (std.os.env("PRESENT_RESIZE") ?? "").is_empty()}
     let dir="$tmp/app"
     instrument(dir)?
     let _=run(dir,["env","BLOOD_CPU=generic","blood","build","--release","--opt","3","-o","probe"])
-    if (std.os.env("PRESENT_BUILD_ONLY") ?? "")=="1"{return}
-    let cold=(std.os.env("PRESENT_COLD") ?? "")=="1"
-    let pairs=num(std.os.env("PRESENT_PAIRS") ?? "0")
+    if !strict&&(std.os.env("PRESENT_BUILD_ONLY") ?? "")=="1"{return}
+    let cold=strict||(std.os.env("PRESENT_COLD") ?? "")=="1"
+    let pairs=if strict{3u64}else{num(std.os.env("PRESENT_PAIRS") ?? "0")}
     let files:Vec<str> = ["$dir/probe"]
     let cmd=files.clone()
     if cold{
@@ -44,7 +46,8 @@ fn present(tmp:str) needs {OS,std.sys.Process,std.sys.Env,std.sys.Stdio,std.sys.
             for count in run(".",plus(["fincore","-n","-o","PAGES"],files)).lines(){if !count.trim().is_empty(){pages+=num(count)}}
             assert (i%2==0)==(pages==0)
         }
-        let pid=launch(plus(["env","HOST_MEASURE_START_NS=${ns()}"],cmd),"")
+        let gate=if strict{"1"}else{"0"}
+        let pid=launch(plus(["env","VITALS_PRESENT_GATE=$gate","HOST_MEASURE_START_NS=${ns()}"],cmd),"")
         if !(std.os.env("PRESENT_RESIZE") ?? "").is_empty(){resize(tmp,pid)?}
         finish(pid,false)
     }

@@ -67,7 +67,7 @@ Press `Enter` to follow a selection through ranking changes. The inspector updat
 
 Press `3` for Network or `4` for Storage. Use `N` and `B` or click Next and Prev to cycle between totals and individual devices. Network and Storage remember separate selections. Hover or use the arrow keys to inspect both directions at the same time. Each graph has its own scale and peak. Press `9` for the storage capacity graph.
 
-Activity history follows the selected refresh interval. Individual device histories keep up to one reading per second. Up to 32 interfaces and 32 physical disks have individual histories. Totals include all eligible devices. Device replacement starts a new history.
+Activity history uses sample timestamps, including changes in refresh rate. Individual device histories keep up to one reading per second. Up to 32 interfaces and 32 physical disks have individual histories. Totals include all eligible devices. Device replacement starts a new history.
 
 ### Inspect GPUs and cooling
 
@@ -115,7 +115,9 @@ Vitals reads per-core clock speeds and temperatures without alert limits when yo
 
 CPU details (`6`) show power from readable Linux package energy counters or a supported CPU hardware monitor. Energy readings need two samples. A dash means the reading isn’t available. The battery status includes wattage when the system battery reports power or both voltage and current. Charging and discharging use the reported status. Vitals runs without elevated privileges.
 
-Activity defaults to one second. Processes and sensors refresh every two seconds, battery every five and mounts every thirty. Desktop events can prompt earlier scans. Hidden views slow to fifteen seconds unless desktop notifications are enabled. Without Hyprland, core metrics work and desktop attribution is unavailable.
+On Overview, Vitals normally samples activity every second and scans processes and sensors every two seconds. During quiet periods these intervals stretch to two and four seconds. CPU usage of 15% or more, GPU usage of 30% or more, memory stalls of at least 1%, or I/O stalls of at least 5% bring back the faster cadence at the next sample. A desktop event can trigger an earlier scan. Battery and mount checks run on the first sample due after five and thirty seconds respectively.
+
+Hidden windows sample once a minute and refresh when shown. Enabling desktop notifications keeps regular sampling active even while hidden. Without Hyprland, core metrics work and desktop attribution is unavailable.
 
 ## Customise Vitals
 
@@ -139,6 +141,7 @@ Create `$XDG_CONFIG_HOME/vitals-blood/config.toml` or `~/.config/vitals-blood/co
 theme = "omarchy"
 font_size = 14
 refresh_interval_ms = 1000
+adaptive_sampling = true
 history_minutes = 15
 animations = true
 compact = false
@@ -167,7 +170,7 @@ graph_network = "auto"
 graph_upload = "auto"
 ```
 
-For lower CPU usage, set `refresh_interval_ms = 2000` to match btop’s default refresh interval. Activity graphs then get one point every two seconds. Process scans keep their usual two-second cadence.
+Set `adaptive_sampling = false` for a fixed one-second activity interval. Choosing any refresh interval other than 1000 ms also disables adaptive sampling. For example, `refresh_interval_ms = 2000` samples activity every two seconds and keeps the regular two-second process scan.
 
 ## Verification and limits
 

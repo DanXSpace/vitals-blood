@@ -292,3 +292,7 @@ fn order_tree(ctx:Live,mut s:App,move rows:Vec<Row>){
         if at<n{at=next[at]}
     }
 }
+
+fn adaptive_overview(app:App)->bool{
+    app.config.adaptive&&!app.config.notify&&app.config.period==1000&&app.page==0&&app.mode==.Browse&&!app.paused
+}

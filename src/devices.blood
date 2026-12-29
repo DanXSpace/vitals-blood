@@ -1,14 +1,14 @@
 namespace vitals
 
 struct Flow {network:bool,key:str,label:str,a:u64,b:u64}
-struct FlowFrame {at:u64,flows:Vec<Flow>}
+struct FlowFrame {slow:bool=false,at:u64,flows:Vec<Flow>}
 struct Device {network:bool,key:str,label:str,trend:Trend=Trend{}}
 
 // Coalesce subsecond polls only for the per-device plots. A paused
 // display can catch up without retaining an unbounded queue of frames.
-fn queue_flows(mut d:Delivery,at:u64,move flows:Vec<Flow>){
+fn queue_flows(mut d:Delivery,at:u64,slow:bool,move flows:Vec<Flow>){
     let n=d.frames.len()
-    let frame=FlowFrame{at,flows:move flows}
+    let frame=FlowFrame{at,slow,flows:move flows}
     if n>0{
         let last=(d.frame_head+n-1)%n
         if d.frames[last].at/1000==at/1000{d.frames[last]=move frame;return}
@@ -23,7 +23,7 @@ fn apply_flows(mut ctx:Live,frame:FlowFrame){
         for old in mut ctx.devices{
             if old.key==f.key{dev.trend=std.mem.replace(mut old.trend,Trend{});break}
         }
-        record_pair(mut dev.trend,Dot{at:frame.at,a:f.a,b:f.b},ctx.span/1000)
+        record_pair(mut dev.trend,Dot{at:frame.at,slow:frame.slow,a:f.a,b:f.b},ctx.span/1000)
         devices.push(move dev)
     }
     ctx.devices=move devices

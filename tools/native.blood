@@ -37,7 +37,7 @@ fn resize(tmp:str,pid:i32) needs {OS,std.sys.Process,std.sys.Stdio,std.sys.Fs,st
         let _=OS.sleep(2500)
     }
 }
-fn native_phase(tmp:str,pid:i32,addr:str,workspace:str,visible:bool,seconds:u64,step:u64)->bool needs {OS,std.sys.Process,std.sys.Fs,std.sys.Stdio} fails {std.sys.IoError}{
+fn native_phase(tmp:str,pid:i32,addr:str,workspace:str,visible:bool,seconds:u64,step:u64,strict:bool)->bool needs {OS,std.sys.Process,std.sys.Fs,std.sys.Stdio} fails {std.sys.IoError}{
     pause(3000)
     let first=observe(pid)?
     let peak=first.rss
@@ -57,7 +57,8 @@ fn native_phase(tmp:str,pid:i32,addr:str,workspace:str,visible:bool,seconds:u64,
         if elapsed>=seconds{
             let pct=100.0*(cur.cpu-first.cpu).to_f64()/(cur.at-first.at).to_f64()
             std.sys.Stdio.write_out("{\"visible\":$visible,\"cpu_pct\":$pct,\"peak_sampled_rss_kib\":$peak}\n")?
-            return pct>0.0&&pct<(if visible{0.5}else{0.1})&&peak<25600&&cur.peak<25600&&cur.writes==0
+            let limit=if strict{if visible{0.25}else{0.02}}else if visible{0.5}else{0.1}
+            return (pct>0.0||(!visible&&!strict))&&pct<limit&&peak<25600&&cur.peak<25600&&cur.writes==0
         }
         elapsed=std.num.min(seconds,elapsed+step)
         let spent=(ns()-first.at)/1000000
@@ -81,13 +82,13 @@ fn native(tmp:str,a:Vec<str>) needs {OS,std.sys.Process,std.sys.Fs,std.sys.Stdio
         let window=tile(tmp,pid)?
         let addr=window[0]
         std.sys.Stdio.write_out("{\"run\":${n+1},\"map_ms\":${(ns()-start)/1000000}}\n")?
-        let active=native_phase(tmp,pid,addr,window[1],true,seconds,step)?
+        let active=native_phase(tmp,pid,addr,window[1],true,seconds,step,a[0]=="performance")?
         let used=hypr(tmp,"workspaces",".[].id")?.lines()
         let dest=""
         for id in 50..150{if !used.contains("$id"){dest="$id";break}}
         assert !dest.is_empty()
         dispatch(tmp,pid,addr,"move",", workspace = \"$dest\", follow = false")?
-        let quiet=native_phase(tmp,pid,addr,dest,false,hidden,step)?
+        let quiet=native_phase(tmp,pid,addr,dest,false,hidden,step,a[0]=="performance")?
         dispatch(tmp,pid,addr,"close","")?
         finish(pid,false)
         ok=ok&&active&&quiet

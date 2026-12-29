@@ -68,6 +68,7 @@ fn series(v:Vec<u64>)->Series{
 }
 struct Point {period:u64=0,at:u64,values:Series,mount:str,alarm:str,sensor:str}
 struct Delivery {
+    adaptive:bool=false,
     inbox:Inbox=Inbox{},
     leaders:Vec<Interval> = [],
     pci_key:str="",pci_text:str="",
@@ -101,7 +102,7 @@ fn append_point(mut ctx:Live,move point:Point){
 }
 fn acquire(mut ctx:Live,lock:std.sync.Mutex<Delivery>)->u64{
     let pending=lock.with {mut d =>
-        let result=Delivery{inbox:std.mem.replace(mut d.inbox,Inbox{}),pci_key:d.pci_key.clone(),pci_text:d.pci_text.clone(),period:d.period,visible:d.visible,quit:d.quit,details:d.details}
+        let result=Delivery{adaptive:d.adaptive,inbox:std.mem.replace(mut d.inbox,Inbox{}),pci_key:d.pci_key.clone(),pci_text:d.pci_text.clone(),period:d.period,visible:d.visible,quit:d.quit,details:d.details}
         std.mem.replace(mut d,move result)
     }
     let update:u64=0
@@ -153,6 +154,16 @@ fn sample_label(ctx:Live,n:u64,k:u64)->str{
     let p=ctx.history[back(ctx,n)]
     if k==20{p.mount.clone()}else if k==21{p.alarm.clone()}else{p.sensor.clone()}
 }
+// Only slow the unattended overview. Missing CPU data keeps the fast cadence.
+fn quiet_sample(v:Vec<u64>)->bool{
+    v.len()>10&&v[0]<15&&(v[2]==std.u64.MAX||v[2]<30)&&
+        (v[9]==std.u64.MAX||v[9]<100)&&(v[10]==std.u64.MAX||v[10]<500)
+}
+fn first_reading(stamp:u64,details:bool)->(Counters,Metrics) needs {Kernel,Nv,std.sys.Fs}{
+    let state=Counters{details}
+    let data=collect_metrics(mut state,stamp)
+    (move state,move data)
+}
 fn recent(ctx:Live,k:u64,seconds:u64)->u64{
     let epoch=sample(ctx,0,99)
     if seconds>900||epoch<seconds*1000{return std.u64.MAX}
@@ -163,7 +174,7 @@ fn recent(ctx:Live,k:u64,seconds:u64)->u64{
         let m=(l+r)/2
         if sample(ctx,m,99)>t{l=m+1}else{r=m}
     }
-    if l>0 && (l==ctx.count || sample(ctx,l-1,99)-t<t-sample(ctx,l,99)){l-=1}
+    if l>0 && (l==ctx.count || sample(ctx,l-1,99)-t<=t-sample(ctx,l,99)){l-=1}
     let stamp=sample(ctx,l,99)
     if l>=ctx.count{return std.u64.MAX}
     let cadence=ctx.history[back(ctx,l)].period
@@ -171,13 +182,14 @@ fn recent(ctx:Live,k:u64,seconds:u64)->u64{
     if hi(t,stamp)-lo(t,stamp)>interval/2+80{return std.u64.MAX}
     sample(ctx,l,k)
 }
-fn worker(socket:str,lock:std.sync.Mutex<Delivery>,initial:u64,control:i32,ready:i32) needs {Nv,Kernel,std.sys.Fs,Ipc}{
+fn worker(socket:str,lock:std.sync.Mutex<Delivery>,initial:u64,control:i32,ready:i32) needs {std.tasks.Tasks,Nv,Kernel,std.sys.Fs,Ipc}{
     let period=initial
     let due:u64=0
     let scan:u64=0
     let last:u64=0
     let awake:u64=0
     let visible=true
+    let quiet=false
     let stream=Stream{}
     defer {close_fd(stream.fd)}
     let changed=false
@@ -190,10 +202,10 @@ fn worker(socket:str,lock:std.sync.Mutex<Delivery>,initial:u64,control:i32,ready
     let handles=Handles{}
     defer clear_handles(mut handles)
     loop{
-        let (quit,active,details,capture,target,interval)=lock.with {mut d=>
+        let (quit,active,details,capture,target,interval,adaptive)=lock.with {mut d=>
             let requested=d.capture
             d.capture=false
-            (d.quit,d.visible,d.details,requested,d.target,d.period)
+            (d.quit,d.visible,d.details,requested,d.target,d.period,d.adaptive)
         }
         if quit{break}
         let stamp=now(7)
@@ -203,11 +215,14 @@ fn worker(socket:str,lock:std.sync.Mutex<Delivery>,initial:u64,control:i32,ready
         }
         if visible!=active{
             visible=active
-            due=if active{0}else{stamp+15000}
+            due=if active{0}else{stamp+60000}
             scan=due
-            last=0;changed=false
+            last=0;changed=false;quiet=false
         }
-        let step=if active{period}else{15000}
+        if quiet&&(!adaptive||changed){
+            quiet=false;due=lo(due,last+period);scan=lo(scan,last_scan+2000)
+        }
+        let step=if !active{60000}else if quiet{2000}else{period}
         let measure=stamp+10>=due
         let refresh=stamp+10>=scan
         let regular=refresh
@@ -241,26 +256,40 @@ fn worker(socket:str,lock:std.sync.Mutex<Delivery>,initial:u64,control:i32,ready
             let data=Metrics{}
             let tasks=Vec.new<Process>()
             let leaders=Interval{at:stamp}
+            let startup=measure&&refresh&&last_scan==0&&std.tasks.Tasks.width()>2
             if measure{
                 let clock=now(1)
                 let reset=last==0||sub(stamp,last)>sub(clock,awake)+10||sub(stamp,last)>step*2+100
                 if reset{records=Map.new<u64,Growth>();let nv=counters.nv;counters=Counters{details,nv};before=Previous{}}
-                data=collect_metrics(mut counters,stamp)
-                awake=clock;last=stamp;due=stamp+step
+                if startup{
+                    // Independent first reads share a timestamp. Publish only
+                    // when both are ready, with their actual counter baselines.
+                    scope{
+                        let metrics=fork {first_reading(stamp,details)}
+                        tasks=scan_tasks(socket,mut handles,mut before,stamp)
+                        let (state,reading)=std.tasks.Task.join_ok(move metrics)
+                        counters=move state;data=move reading
+                    }
+                }else{data=collect_metrics(mut counters,stamp)}
+                let slow=active&&adaptive&&quiet_sample(data.values)
+                if quiet&&!slow{refresh=true}
+                if slow&&!quiet&&!refresh{scan=lo(last_scan+4000,stamp+2000)}
+                if slow&&counters.thermal==stamp+2000{counters.thermal=stamp+4000}
+                quiet=slow
+                awake=clock;last=stamp;due=stamp+if quiet{2000}else if active{period}else{60000}
             }
             if refresh{
-                tasks=scan_tasks(socket,mut handles,mut before,stamp)
+                if !startup{tasks=scan_tasks(socket,mut handles,mut before,stamp)}
                 leaders=profile(mut records,mut tasks,stamp)
                 last_scan=stamp;changed=false
-                scan=stamp+if active{2000}else{15000}
-                if !regular&&!measure&&period==1000{scan=due+period}
+                scan=stamp+if !active{60000}else if quiet{4000}else{2000}
             }
             lock.with {mut d=>
                 if measure{
-                    let point=Point{period,at:stamp,values:series(data.values),mount:data.mount.clone(),alarm:data.alarm.clone(),sensor:data.sensor.clone()}
+                    let point=Point{period:if active{step}else{period},at:stamp,values:series(data.values),mount:data.mount.clone(),alarm:data.alarm.clone(),sensor:data.sensor.clone()}
                     if d.points.len()<3602{d.points.push(move point)}
                     else{d.points[d.next]=move point;d.next=(d.next+1)%3602}
-                    queue_flows(mut d,stamp,std.mem.replace(mut data.flows,[]))
+                    queue_flows(mut d,stamp,active&&step==2000&&period==1000,std.mem.replace(mut data.flows,[]))
                     d.extra=Metrics{}
                     d.data=move data
                 }
@@ -271,7 +300,7 @@ fn worker(socket:str,lock:std.sync.Mutex<Delivery>,initial:u64,control:i32,ready
         if active{listen_events(mut stream,socket)}
         let pair=PollPair{display:PollFd{fd:control},ready:PollFd{fd:if active{stream.fd}else{-1}}}
         let until=if changed&&active{lo(lo(due,scan),last_scan+250)}else{lo(due,scan)}
-        if Kernel.wait_two(mut pair,2,lo(15000,sub(until,now(7))).to_i32())>0{
+        if Kernel.wait_two(mut pair,2,lo(60000,sub(until,now(7))).to_i32())>0{
             if pair.display.revents!=0{drain(control)}
             if pair.ready.revents!=0&&read_events(mut stream){changed=true}
         }

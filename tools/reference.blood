@@ -64,14 +64,15 @@ fn reference(d:Display,usr:str,seconds:u64) needs {OS,std.sys.Fs,std.sys.Process
 // Measure btop inside a real terminal. Keep their costs separate so an
 // existing terminal and a dedicated window can both be compared with Vitals.
 fn compare_btop(d:Display,seconds:u64) needs {OS,std.sys.Fs,std.sys.Process,std.sys.Stdio} fails {std.sys.IoError}{
-    for label in ["vitals-blood","btop","vitals-2000","btop-1000"]{
+    for label in ["vitals-blood","btop","vitals-2000","btop-1000","vitals-1000"]{
         let home="${d.dir}/$label"
         std.sys.Fs.make_dir_all(home)?
         let env=plus(d.env,["HOME=$home","XDG_CONFIG_HOME=$home","XDG_CACHE_HOME=$home"])
         let terminal=label.starts_with("btop")
-        if label=="vitals-2000"{
+        if label=="vitals-2000"||label=="vitals-1000"{
             std.sys.Fs.make_dir_all("$home/vitals-blood")?
-            std.sys.write_text("$home/vitals-blood/config.toml","refresh_interval_ms = 2000\n")?
+            let interval:u64=if label=="vitals-2000"{2000}else{1000}
+            std.sys.write_text("$home/vitals-blood/config.toml","adaptive_sampling = false\nrefresh_interval_ms = $interval\n")?
         }
         let cmd:Vec<str> = if terminal{["setpriv","--no-new-privs","foot","-d","error","btop"]}else{["build/vitals-blood"]}
         if label=="btop-1000"{cmd=plus(cmd,["--update","1000"])}

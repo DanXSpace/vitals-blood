@@ -2,7 +2,7 @@ namespace vitals
 
 // One slot per second. Absolute timestamps prevent gaps, suspension and
 // reused slots from being mistaken for fresh observations.
-@derive(Copy) struct Dot {at:u64=0,a:u64=std.u64.MAX,b:u64=std.u64.MAX}
+@derive(Copy) struct Dot {slow:bool=false,at:u64=0,a:u64=std.u64.MAX,b:u64=std.u64.MAX}
 struct Trend {slots:Vec<Dot> = []}
 fn record_pair(mut t:Trend,d:Dot,span:u64){
     if t.slots.is_empty(){t.slots=Vec.filled<Dot>(span+1,Dot{})}
@@ -12,14 +12,15 @@ fn pair_at(t:Trend,stamp:u64,age:u64,step:u64)->Dot{
     if t.slots.is_empty()||stamp<age*1000{return Dot{}}
     let target=stamp-age*1000
     let second=target/1000
-    let best=Dot{};let distance=step/2+81
+    let best=Dot{};let distance=std.u64.MAX
     for j in 0..(step/1000+3){
         let slot=second+j
         let offset=step/2000+1
         if slot<offset{continue}
         let d=t.slots[(slot-offset)%t.slots.len()]
         let gap=hi(d.at,target)-lo(d.at,target)
-        if d.at>0&&gap<distance{best=d;distance=gap}
+        let tolerance=if d.slow&&d.at>=target{1080}else{step/2+80}
+        if d.at>0&&gap<=tolerance&&gap<distance{best=d;distance=gap}
     }
     best
 }

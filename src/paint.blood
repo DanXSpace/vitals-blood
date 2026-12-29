@@ -71,10 +71,21 @@ fn paint_band(ctx:Live,ops:Vec<Paint>,changes:Vec<Bounds>,full:bool,band:Bounds)
 
 // Each mapping covers whole scanlines plus at most one page of alignment.
 // The memfd keeps the pixels after unmap, even while Wayland owns the buffer.
-fn render_pixels(mut ctx:Live,mut b:Buffer,move ops:Vec<Paint>,zoom:u64,limit:u64)->bool needs {Desktop,Wayland}{
+fn render_pixels(mut ctx:Live,mut b:Buffer,move ops:Vec<Paint>,zoom:u64,limit:u64)->bool needs {FontSetup,Desktop,Wayland}{
     let full=b.prev.is_empty()||b.palette!=ctx.palette||b.zoom!=zoom
     let changes=damage(b,ops,full)
-    if !full&&changes.is_empty(){return true}
+    // This rectangle is valid for surface damage only if this buffer
+    // was also the previous commit. A buffer switch needs full damage.
+    b.damaged=Bounds{x:0,y:0,right:b.w,bottom:b.h}
+    if !full{
+        if changes.is_empty(){b.damaged=Bounds{x:0,y:0,right:0,bottom:0};return true}
+        let left=ctx.width;let top=ctx.height;let right:u64=0;let bottom:u64=0
+        for r in changes{
+            left=lo(left,r.x);top=lo(top,r.y);right=hi(right,r.right);bottom=hi(bottom,r.bottom)
+        }
+        b.damaged=Bounds{x:left*b.w/ctx.width,y:top*b.h/ctx.height,
+            right:lo(b.w,(right*b.w+ctx.width-1)/ctx.width),bottom:lo(b.h,(bottom*b.h+ctx.height-1)/ctx.height)}
+    }
     let stride=b.w*4
     let rows=hi(1,limit/stride)
     let sx=b.w.to_f64()/ctx.width.to_f64()
