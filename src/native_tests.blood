@@ -166,3 +166,28 @@ test "history keeps plotted metrics and pressure evidence at full precision"{
     for k in [0u64,1,2,3,4,5,8,9,10,21,26,27]{assert sample(ctx,0,k)==values[k]}
     assert sample(ctx,0,99)==1
 }
+test "detail reads preserve history, battery and core identity through hotplug"{
+    let app=create(parse_config(""))
+    assert !needs_details(app)
+    app.page=4
+    assert needs_details(app)
+    app.page=6;app.previous=0
+    assert needs_details(app)
+    app.previous=1
+    assert !needs_details(app)
+    let ctx=Live{data:empty_metrics()}
+    append_point(mut ctx,test_point(1000))
+    ctx.data.battery="Battery 75%"
+    ctx.data.cores=[Core{id:3,usage:32,mhz:std.u64.MAX}]
+    let extra=empty_metrics()
+    extra.pages[5].push("Board 35 C")
+    extra.cores=[Core{id:1,usage:0,mhz:1500},Core{id:3,usage:0,mhz:2100}]
+    let lock=std.sync.Mutex.new(Delivery{details:true,extra:move extra})
+    assert acquire(mut ctx,lock)==1
+    assert ctx.count==1&&sample(ctx,0,0)==1000
+    assert reading(ctx,18,0)==32&&reading(ctx,19,0)==2100
+    assert ctx.data.pages[5]==["Board 35 C","Battery 75%"]
+    assert acquire(mut ctx,lock)==0
+    let pending=std.sync.Mutex.into_inner(move lock)
+    assert pending.details
+}

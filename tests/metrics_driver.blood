@@ -173,15 +173,21 @@ fn basic() needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,Kernel} fails {std.sy
     let nvme="sys/class/hwmon/hwmon10/"
     put("${nvme}name","nvme")?
     put("${nvme}temp1_input","80000")?
-    put("${nvme}temp1_crit","81000")?
+    let overview=Counters{details:false}
+    ctx.data=collect_metrics(mut overview,158000)
+    assert reading(ctx,6,0)==55
+    assert !std.text.join(page(ctx,5),"\n").contains("nvme")
     ctx.data=collect_metrics(mut c,160000)
+    assert std.text.join(page(ctx,5),"\n").contains("nvme")
+    put("${nvme}temp1_crit","81000")?
+    ctx.data=collect_metrics(mut overview,160000)
     assert reading(ctx,21,0)==0
     put("${nvme}temp1_crit","79000")?
     command(["touch","-d","@110","${nvme}temp1_crit"])
-    ctx.data=collect_metrics(mut c,162000)
+    ctx.data=collect_metrics(mut overview,162000)
     assert reading(ctx,21,0)==2
     command(["rm","${nvme}temp1_crit".clone()])
-    ctx.data=collect_metrics(mut c,164000)
+    ctx.data=collect_metrics(mut overview,164000)
     assert reading(ctx,21,0)==std.u64.MAX
     std.sys.Stdio.eprintln("Linux metric fixtures passed")
     put("proc/meminfo","MemTotal: 31457280 kB\nMemAvailable: 19503514 kB\nCached: 6501171 kB")?
@@ -193,6 +199,8 @@ fn basic() needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,Kernel} fails {std.sy
     let frequency="sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq"
     put(frequency,"2000000")?
     put("proc/cpuinfo","model name : Sample processor")?
+    ctx.data=collect_metrics(mut overview,167000)
+    assert reading(ctx,19,0)==std.u64.MAX&&reading(ctx,30,0)==0
     ctx.data=collect_metrics(mut c,167000)
     assert page(ctx,0)[0]=="Sample processor"&&reading(ctx,19,0)==2000
     put(frequency,"2200000")?

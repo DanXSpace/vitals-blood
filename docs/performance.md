@@ -1,6 +1,29 @@
 # Blood performance measurements
 
-## Current build compared with btop
+## CPU and memory at matched refresh intervals
+
+At the same activity interval, Vitals used **40.9% less CPU at one second** and **16.5% less at two seconds** in this run. With both defaults, Vitals refreshed twice as often and used 0.020 percentage points more of one core. Its ending RSS was 24.9% lower. The previous build measured 0.386% CPU at one second.
+
+| Application | Activity interval | CPU, one logical core | Ending RSS | Kernel high-water mark |
+|---|---:|---:|---:|---:|
+| Vitals (default) | 1 s | 0.335% | 9.19 MiB | 10.42 MiB |
+| btop | 1 s | 0.566% | 12.28 MiB | 12.28 MiB |
+| Vitals | 2 s | 0.263% | 9.27 MiB | 10.51 MiB |
+| btop (default) | 2 s | 0.315% | 12.23 MiB | 12.23 MiB |
+
+Run `build/tools btop 180` to repeat the [four-window comparison](results/cpu/btop.jsonl). Each app ran in its own 1024 × 720 private Sway window for three minutes after three seconds of warm-up. The driver measures CPU time across threads. Foot 1.28.0 is accounted for separately and excluded from btop 1.4.8's figures. RSS includes shared mappings. The two programs do different work even at matched activity intervals. Other desktop and verification tasks overlapped parts of this run, so small differences can vary with host load.
+
+Vitals keeps its one-second default. To match btop's two-second default, set `refresh_interval_ms = 2000` in [the configuration file](../README.md#optional-settings) and restart. The process scan still runs every two seconds. The [sampler](../src/sampler.blood) fetches per-core clocks and auxiliary temperatures without limits on demand for CPU details, Sensors and pause. Overview keeps collecting CPU and GPU temperatures and checking for thermal limits. The [process collector](../src/processes.blood) sizes its maps from the last scan.
+
+### Checks on this binary
+
+- [Five one-minute desktop samples](results/cpu/idle.jsonl) averaged 0.405% CPU, with a maximum of 0.458% and a peak of 11,388 KiB RSS. [Native Hyprland](results/cpu/native.jsonl) measured 0.336% visible and 0.036% hidden, with peak sampled RSS of 11,856 KiB.
+- [Scrolling](results/cpu/presentation.log) reached 300 FPS and [resizing](results/cpu/resize.log) reached 296 FPS. Three cold starts took 49.979–51.142 ms.
+- [19 unit tests and integration checks](results/cpu/test.log), [scaling and themes](results/cpu/smoke.log), [privacy tracing](results/cpu/privacy.log), [process churn](results/cpu/churn.jsonl), [guest suspend and resume](results/cpu/hardware.log) and [both Arch packages](results/cpu/package.log) passed. In private Sway, returning to CPU details via Sensors while paused produced a pixel-identical CPU view.
+
+The 854,488-byte binary has SHA-256 `8e5cb009b2e9ddefae97c4a4406d35d4e0184e78cbcdff717750f56016605f68`. Longer 4K and endurance measurements below cover earlier builds.
+
+## Previous build at ace03f9
 
 In the [three-minute comparison](results/compact/btop.jsonl), Vitals ended at 9,644 KiB RSS and default btop at 12,496 KiB. Vitals used **22.8% less resident memory** in this test. At default settings btop used less CPU. Foot's costs are excluded from the btop figures.
 
@@ -14,7 +37,7 @@ Process RSS includes shared mappings. [Separate smaps_rollup snapshots](results/
 
 Vitals now asks Linux to release clean, file-backed system library pages after desktop initialization, font matching and the first successful paint. The loader retains the mappings, so later interactions can fault pages back in. This happens only during startup. The [Linux implementation](../src/startup.blood) skips writable segments, private copies, swapped pages and segments where it cannot verify page state. If the kernel restricts access to the process's own pagemap, the library optimization is skipped. The [sampler](../src/sampler.blood) now stores the twelve chart and alert values inline at full precision, retaining evidence labels and keeping current details in the live metrics.
 
-### Checks on the current binary
+### Checks on that binary
 
 - [Five one-minute desktop samples](results/compact/idle.jsonl) averaged 0.447% of one logical CPU, with a maximum of 0.452% and peak RSS of 11,400 KiB.
 - [Full 4K history](results/compact/memory.jsonl) peaked at 10,884 KiB (10.63 MiB) over 16 minutes at 250 ms, with no storage writes. This private Sway run used a different font and no Hyprland attribution.

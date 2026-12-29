@@ -118,18 +118,18 @@ fn handle_budget()->u64 needs {Kernel}{
 }
 fn scan_tasks(socket:str,mut handles:Handles,mut old:Previous,stamp:u64)->Vec<Process> needs {Kernel,std.sys.Fs,Ipc}{
     let rows=Vec.with_capacity<Process>(old.rows.len()+32)
-    let index=Map.new<u64,u64>()
+    let index=Map.with_capacity<u64,u64>(old.rows.len()+32)
     let users=Map.new<u64,str>()
     for line in file("/etc/passwd").lines(){
         let w=line.split(":")
         if w.len()>2{users.insert(number(w[2]),w[0].clone())}
     }
-    let next=Map.new<u64,Baseline>()
+    let next=Map.with_capacity<u64,Baseline>(old.rows.len()+32)
     let elapsed=sub(stamp,old.time)
     let uid=Kernel.uid().to_u64()
     let own_pid=Kernel.pid().to_u64()
     let budget=handle_budget()
-    let cache=Map.new<u64,Handle>()
+    let cache=Map.with_capacity<u64,Handle>(lo(budget,old.rows.len()+32))
     let buf=Vec.filled<u8>(4096,0)
     let st=Vec.filled<u64>(20,0)
     for id in entries("/proc"){

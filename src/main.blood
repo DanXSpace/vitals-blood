@@ -8,6 +8,7 @@ fn preferences() -> Config needs {std.sys.Env,std.sys.Fs} {
     parse_config(data)
 }
 
+fn needs_details(app:App)->bool{app.page==4||(app.page==6&&app.previous==0)}
 fn session(move config:Config,face:u64,window:u64,mut screen:Screen,lock:std.sync.Mutex<Delivery>,ready:i32,control:i32) needs {Desktop,Wayland,Startup,Kernel,Ipc,std.sys.Fs,std.sys.Env}{
     let ctx=Live{face,window,period:config.period,span:config.minutes*60000,palette:palette()}
     defer free_fonts(mut ctx)
@@ -24,6 +25,10 @@ fn session(move config:Config,face:u64,window:u64,mut screen:Screen,lock:std.syn
     let first=true
     let theme=now(1)+500
     loop{
+        if app.paused{
+            let frozen=lock.with {mut d=>std.mem.replace(mut d.frozen,Metrics{})}
+            if attach_details(mut ctx.data,frozen){dirty=true}
+        }
         if !app.hidden&&!app.paused&&(app.mode==.Browse||app.mode==.Search){
             let update=acquire(mut ctx,lock)
             if update>0{
@@ -71,7 +76,17 @@ fn session(move config:Config,face:u64,window:u64,mut screen:Screen,lock:std.syn
             dirty=true
         }
         if e>=20000000000&&app.graph.w==0{continue}
+        let prior=needs_details(app)
+        let paused=app.paused
         if !handle(ctx,mut app,e){break}
+        let details=needs_details(app)
+        if prior!=details||paused!=app.paused{
+            lock.with {mut d=>
+                d.details=details&&!app.paused
+                if paused!=app.paused{d.capture=app.paused;d.frozen=Metrics{}}
+            }
+            wake(control)
+        }
         dirty=true
     }
 }

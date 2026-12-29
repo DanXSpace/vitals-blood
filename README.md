@@ -59,6 +59,8 @@ Outside confirmation, `Y` copies the PID, `A` copies the command and `O` opens t
 
 System CPU spans all logical processors. A process using two cores reads 200%. Memory used equals total less available. P denotes proportional memory. An asterisk marks summed resident memory, which can count shared pages more than once. Small groups get a bounded attempt at proportional readings. A ≥ prefix marks a lower bound when some group members lack a compatible CPU sample. Workspace totals exclude groups shared between workspaces. Filtering shows their full usage. Mapping relies on window ownership and same-user ancestry, so detached workers may remain unassigned. Missing or unprimed readings show a dash. A history gap can mean sleep or a hidden tile.
 
+Vitals reads per-core clock speeds and temperatures without alert limits when you open CPU details or Sensors, and once when you pause. CPU and GPU temperatures and sensors with alert limits stay active on Overview.
+
 Activity defaults to one second. Processes and sensors refresh every two seconds, battery every five and mounts every thirty. Desktop events can prompt earlier scans. Hidden views slow to fifteen seconds. Without Hyprland, core metrics work and desktop attribution is unavailable.
 
 ## Optional settings
@@ -76,6 +78,8 @@ show_insights = true
 group_by_application = true
 sort_by = "cpu"
 ```
+
+For lower CPU usage, set `refresh_interval_ms = 2000` to match btop’s default refresh interval. Activity graphs then get one point every two seconds. Process scans keep their usual two-second cadence.
 
 ## Verification and limits
 
