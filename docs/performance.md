@@ -1,5 +1,17 @@
 # Blood performance measurements
 
+## Phase 6 Omarchy bar at 6693b71
+
+Vitals now includes a headless Blood sampler. The separate `omarchy-vitals` plugin at `3bdb919` uses Quickshell to share a single sampler across monitors. The widget requests a process scan only while the dashboard is open. The application repository has no QML or shell implementation dependency for standalone use.
+
+The [idle measurements](results/phase6/idle.tsv) cover a minimal Quickshell bar running in private Sway at 1024 × 720 with software rendering on the Phase 5 host. The test used the plugin’s `tests/Host.qml` and the release binary from the [display checks](results/phase6/smoke.log). The host-only reading preceded widget loading. After four seconds of warm-up, combined Quickshell and sampler CPU time grew by 94.4 ms over 100 seconds, or **0.094% of one logical CPU**. This includes the test host. The sampler wrote zero bytes to storage.
+
+Combined RSS at the end of idle was **4.72 MiB above the host-only baseline**, including 2.28 MiB for the sampler. The 5 MiB goal applies to idle before opening the dashboard. Loading popup components and Qt libraries increased the minimal host’s RSS. Three seconds after closing, combined RSS was still 15.66 MiB above baseline. Removing the last widget stopped the sampler. Shell memory also varies with the other components already loaded.
+
+The [popup test](results/phase6/frames.log) recorded the time in milliseconds at left-click dispatch and at the first Qt frame swap of the popup window. The first open took 29 ms and subsequent opens took 4–6 ms. This measures submission of the first frame. Compositor presentation, completing the shell animation and receiving the first process list can take longer.
+
+The [Blood suite](results/phase6/test.log) covers missing readings, warning levels, JSON escaping and the five-process limit. The plugin’s Qt tests exercise invalid data, markup and metric selection. Private Sway checks exercised two widgets sharing one helper, removal, compact mode and full-window launches. The plugin manager installed, updated, disabled and re-enabled the widget on Hyprland. Both [package checks](results/phase6/package.log) passed.
+
 ## Phase 5 performance at ebb8b19
 
 The [performance check](results/phase5/performance.jsonl) passed on a Ryzen 7 7800X3D with 16 logical CPUs, Omarchy Linux 7.3.10-6, Blood 0.0.25 (generic x86-64, release, opt 3, stripped), Sway 1.12 and Hyprland 0.57.2. The desktop was 2560 × 1440 at 300 Hz and scale 1. Run `build/tools build` followed by `build/tools performance` on a quiet desktop. The default Overview has adaptive sampling on and notifications off. CPU is summed thread runtime as a percentage of one logical core.
