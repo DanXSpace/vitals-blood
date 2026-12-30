@@ -186,6 +186,7 @@ fn auxiliary_worker(lock:std.sync.Mutex<Delivery>,fd:i32,ready:i32) needs {Kerne
             let line=if key=="units"{unit_sample(mut state)}else if key.starts_with("task:"){resource_read(key,mut state)}
                 else if key.starts_with("disk:"){smart_read(key)}else{pci_sample(key)}
             let changed=lock.with {mut d=>
+                if d.probe_key==key&&state.trace.at!=0{keep_trace(mut d.traces,std.mem.replace(mut state.trace,Trace{}),900000)}
                 if d.probe_key==key&&d.probe_text!=line{d.probe_text=move line;true}else{false}
             }
             if changed{wake(ready)}

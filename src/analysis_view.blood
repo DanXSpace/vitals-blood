@@ -36,12 +36,14 @@ fn timeline(mut ops:Vec<Paint>,ctx:Live,mut s:App) needs {Desktop}{
     y+=28
     let at=sub(sample(ctx,0,99),s.cursor*1000)
     let j=nearest_interval(ctx.leaders,at)
+    let watch=trace_line(ctx.traces,at)
+    if !watch.is_empty()&&s.h>y+135{text(mut ops,ctx,15,y+98,12,7,clip(watch,(w-28)/8))}
     text(mut ops,ctx,15,y,13,1,"Top contributors · nearest scan")
     if j==ctx.leaders.len(){text(mut ops,ctx,15,y+24,12,11,"No process sample nearby");return}
     let f=ctx.leaders[j]
     let lines:Vec<str> = [leader_line("CPU",f.cpu,0),leader_line("RSS",f.memory,1),leader_line("I/O",f.io,2)]
     for i in 0..3{text(mut ops,ctx,15,y+23+i*21,13,i+2,clip(lines[i],(w-28)/8))}
-    if s.h>y+135{text(mut ops,ctx,15,y+98,12,11,clip("CPU per core · RSS increase since last scan · disk I/O · correlation only",(w-28)/8))}
+    if watch.is_empty()&&s.h>y+135{text(mut ops,ctx,15,y+98,12,11,clip("CPU per core · RSS increase since last scan · disk I/O · correlation only",(w-28)/8))}
 }
 @derive(Copy) struct Ranked {index:u64,value:u64}
 fn growing(p:Process,c:Config)->bool{p.sustained&&p.gain>=c.growth_mib*1024}
@@ -133,15 +135,15 @@ fn analysis_view(mut ops:Vec<Paint>,ctx:Live,mut s:App) needs {Desktop}{
     text(mut ops,ctx,15,30,19,7,"Analysis")
     button(mut ops,ctx,mut s,w-153,29,if s.paused{5}else{4},if s.paused{"Resume"}else{"Pause"},32)
     button(mut ops,ctx,mut s,w-78,29,7,"< Back",27)
-    let names:Vec<str> = ["Timeline","Apps","Growth","Login","Units"]
-    let step=(w-20)/5
-    for i in 0..5{
+    let names:Vec<str> = ["Timeline","Apps","Growth","Login","Units","Why"]
+    let step=(w-20)/6
+    for i in 0..6{
         let x=14+i*step;let active=i==s.analysis_tab
-        text(mut ops,ctx,x,65,13,if active{7}else{11},if w<350{"${i+1}"}else if w<400&&i==0{"Time"}else if w>=540{"${i+1}  ${names[i]}"}else{names[i].clone()})
+        text(mut ops,ctx,x,65,13,if active{7}else{11},if w<360{"${i+1}"}else if w<500&&i==0{"Time"}else if w>=630{"${i+1}  ${names[i]}"}else{names[i].clone()})
         box(mut ops,ctx,x,74,step-8,if active{2}else{1},if active{7}else{8})
         tap(mut s,x,43,step-4,36,49+i)
     }
-    if s.analysis_tab==4{unit_panel(mut ops,ctx,mut s)}else if s.analysis_tab==0{timeline(mut ops,ctx,mut s)}else{comparison(mut ops,ctx,mut s)}
+    if s.analysis_tab==5{diagnostic_panel(mut ops,ctx,mut s)}else if s.analysis_tab==4{unit_panel(mut ops,ctx,mut s)}else if s.analysis_tab==0{timeline(mut ops,ctx,mut s)}else{comparison(mut ops,ctx,mut s)}
 }
 fn analysis_event(ctx:Live,mut s:App,e:u64){
     if s.analysis_tab==1&&(e==13||e>=7000000){
@@ -156,8 +158,8 @@ fn analysis_event(ctx:Live,mut s:App,e:u64){
     }
     if e==27||e==97{s.page=s.return_page;s.cursor=s.return_cursor;return}
     if e==32{s.paused=!s.paused;return}
-    if e==9||e>=49&&e<=53{
-        s.analysis_tab=if e==9{(s.analysis_tab+1)%5}else{e-49}
+    if e==9||e>=49&&e<=54{
+        s.analysis_tab=if e==9{(s.analysis_tab+1)%6}else{e-49}
         s.analysis_scroll=0;return
     }
     if s.analysis_tab==0{
@@ -169,6 +171,10 @@ fn analysis_event(ctx:Live,mut s:App,e:u64){
             if span>0{s.range=span;s.cursor=0;s.return_cursor=lo(s.return_cursor,span)}
         }
     }else{
+        if s.analysis_tab==5{
+            if e==130||e==104{s.cursor=lo(s.range,s.cursor+1);s.analysis_scroll=0}
+            if e==131||e==108{s.cursor=sub(s.cursor,1);s.analysis_scroll=0}
+        }
         if e==115&&s.analysis_tab==1{s.analysis_sort=(s.analysis_sort+1)%3;s.analysis_scroll=0}
         if e==129||e==106||e==135{s.analysis_scroll+=1}
         if e==128||e==107||e==134{s.analysis_scroll=sub(s.analysis_scroll,1)}

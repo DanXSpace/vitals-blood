@@ -80,7 +80,7 @@ While a compact or full window launched by the plugin supplies fresh activity re
 
 ### Investigate a slowdown
 
-Press `A` to open Analysis. From a resource graph, move to the spike first and press `Space` to freeze it. Analysis carries the cursor across. Switch views with `1`–`5` or `Tab`. Press `Esc` to return.
+Press `A` to open Analysis. From a resource graph, move to the spike first and press `Space` to freeze it. Analysis carries the cursor across. Switch views with `1`–`6` or `Tab`. Press `Esc` to return.
 
 | View | What to look for |
 |---|---|
@@ -89,10 +89,22 @@ Press `A` to open Analysis. From a resource graph, move to the spike first and p
 | `3` Growth | An orange `!` marks sustained RSS growth. Check the gain, time span and current footprint. A cache or shared pages can also grow, so this is a reason to investigate a possible leak. |
 | `4` Login | Rank your processes started in the first two minutes of the logind session by CPU time. Opening Vitals during login captures observed CPU time and peak sampled RSS. Opening later shows surviving processes with lifetime CPU time and RSS at launch of Vitals. |
 | `5` Units | Compare systemd services and Docker or Podman containers by cgroup memory, CPU and task count. Use `J` and `K` to scroll. The view checks up to 1,024 cgroup v2 directories, recognizes standard runtime names and needs no container socket. Parent services can include child workloads. |
+| `6` Why | Read the evidence for likely bottlenecks and suggested actions at the cursor. Use left and right to change time, `J` and `K` to scroll and `1` to compare the timeline. |
 
-The timeline keeps the name, PID and reading of the top CPU, RSS increase and disk I/O contributors from each scan. It uses the closest scan within 2.5 seconds, even if the process has since exited. These are candidates for investigation. The timeline has no GPU or network attribution. Use the live process inspector for those readings. Group totals exclude duplicate child rows. Summed RSS can count shared pages more than once.
+The timeline keeps the name, PID and reading of the top CPU, RSS increase and disk I/O contributors from each scan. It uses the closest scan within 2.5 seconds, even if the process has since exited. These are candidates for investigation. For GPU and TCP history, open Resources on a process during the workload. Why and the expanded timeline show the closest watched PID within 1.5 seconds. These readings cover only that PID, including the leader alone for grouped applications. Vitals retains no socket addresses. Group totals exclude duplicate child rows. Summed RSS can count shared pages more than once.
 
-Growth tracking covers up to 4,096 non-kernel applications and standalone processes. By default, the flag requires a gain of at least 16 MiB over at least one minute, with repeated increases of at least 512 KiB at roughly ten-second checkpoints. A gap over five seconds, changed identity or changed group size starts a fresh baseline. The login list retains up to 128 entries for this run. It needs a readable logind session and leader. Short-lived processes between samples may be missed.
+Growth tracking covers up to 4,096 non-kernel applications and standalone processes. By default, the flag requires a gain of at least 16 MiB over at least one minute, with repeated increases of at least 512 KiB at roughly ten-second checkpoints. A single checkpoint accounting for more than three quarters of the gain suppresses the flag. A gap over five seconds, changed identity or changed group size starts a fresh baseline. The login list retains up to 128 entries for this run. It needs a readable logind session and leader. Short-lived processes between samples may be missed.
+
+### Explain a slowdown
+
+Press `A` then `6`, or click **Why?** on an Overview alert when space permits. To inspect a past slowdown, pause with `Space` on the graph, then select a point. The report follows that sample. It applies your current thresholds immediately, so it can explain a spike before the alert delay expires or show recovery while a warning is still visible.
+
+- **CPU contention** requires high CPU use and at least 5% CPU stalls. **Memory pressure** uses the configured memory stall threshold. The report shows the nearest scan leader and the strongest sustained RSS increase, when available. A growing cache can look like a leak.
+- **Likely swap thrashing** requires memory pressure and at least 128 pages per second moving in each direction for five seconds or more. Swap capacity alone never triggers it.
+- **Likely disk saturation** requires I/O stalls at your threshold and at least one tracked disk active for 90% of the interval. Other I/O stalls appear as delays. Disk busy time alone cannot establish device saturation.
+- **CPU thermal throttling** requires a recent increase in a Linux core or package throttle counter. Some systems expose only temperature limits. Those appear separately. **High GPU activity** requires at least 95% measured use and excludes Intel awake-time estimates.
+
+All checks run locally. Vitals offers suggestions and leaves process and system settings unchanged.
 
 ### Inspect a process or application
 
@@ -148,6 +160,7 @@ Press `6` for CPU temperatures and `5` for the full sensor list, including mothe
 | --- | --- |
 | `,` | Open Settings |
 | `A` · `C` | Analysis or compact mode |
+| `A` then `6` | Explain current or historical pressure |
 | `1` · `2` · `3` · `4` · `5` | Overview, Processes, Network, Storage, Sensors |
 | `6` · `7` · `8` · `9` | CPU, memory, GPU, storage details |
 | `0` · `[` · `]` | Show 60 seconds, up to 5 minutes or the configured longer range |

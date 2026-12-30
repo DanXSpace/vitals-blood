@@ -1,0 +1,151 @@
+namespace vitals
+
+// Only retain measurements from the selected, identity-checked PID.
+// Never keep descriptors, socket endpoints or command lines.
+struct Trace {
+    at:u64=0,pid:u64=0,name:str="",gpu:u64=std.u64.MAX,rx:u64=std.u64.MAX,tx:u64=std.u64.MAX
+}
+fn trim_traces(mut rows:Vec<Trace>,stamp:u64,span:u64){
+    if rows.is_empty()||sub(stamp,rows[0].at)<=span{return}
+    let next=Vec.new<Trace>()
+    for r in move std.mem.replace(mut rows,[]){if sub(stamp,r.at)<=span{next.push(move r)}}
+    rows=move next
+}
+fn keep_trace(mut rows:Vec<Trace>,move r:Trace,span:u64){
+    trim_traces(mut rows,r.at,span)
+    if !rows.is_empty()&&rows[rows.len()-1].at/1000==r.at/1000{rows[rows.len()-1]=move r}
+    else{rows.push(move r)}
+}
+fn trace_line(rows:Vec<Trace>,stamp:u64)->str{
+    let distance:u64=1501;let index=rows.len()
+    for j in 0..rows.len(){
+        let t=rows[j].at
+        let gap=hi(t,stamp)-lo(t,stamp)
+        if gap<distance{distance=gap;index=j}
+    }
+    if index==rows.len(){return ""}
+    let r=rows[index]
+    "Watched PID ${r.pid} · ${r.name} · GPU ${pct(r.gpu)} · TCP ↓ ${rate(r.rx)} ↑ ${rate(r.tx)}"
+}
+
+struct Finding {title:str,evidence:str,action:str,color:u64=5}
+fn swapping(p:Point,c:Config)->bool{
+    let h=p.health;let v=p.values
+    h.incoming>=128&&h.incoming!=std.u64.MAX&&h.outgoing>=128&&h.outgoing!=std.u64.MAX&&
+        rank_alert(c,1,v.memory,v.memory_stall,v.available)>0
+}
+fn repeated_swap(ctx:Live,index:u64,c:Config)->bool{
+    let start=sample(ctx,index,99);let last=start
+    for j in index..ctx.count{
+        let p=ctx.history[back(ctx,j)]
+        if sub(last,p.at)>5000||!swapping(p,c){return false}
+        if sub(start,p.at)>=5000{return true}
+        last=p.at
+    }
+    false
+}
+fn throttled(ctx:Live,index:u64)->bool{
+    let stamp=sample(ctx,index,99)
+    for j in index..ctx.count{
+        let p=ctx.history[back(ctx,j)]
+        if sub(stamp,p.at)>6000{break}
+        if p.health.throttle<=1{return p.health.throttle==1}
+    }
+    false
+}
+fn candidate(l:Leader,kind:u64)->str{
+    if l.pid==0{return ""}
+    let reading=if kind==0{"${usage(l.value,l.partial)} of one CPU"}else if kind==1{"+${size(l.value)} RSS"}else{"${size(l.value)}/s"}
+    " Top scan candidate: ${l.name} (PID ${l.pid}), $reading."
+}
+fn findings(ctx:Live,c:Config,index:u64)->Vec<Finding>{
+    let out=Vec.new<Finding>()
+    if index>=ctx.count{
+        out.push(Finding{title:"No sample here",evidence:"This time falls outside recorded activity.",action:"Move closer to now with the right arrow.",color:11})
+        return out
+    }
+    let p=ctx.history[back(ctx,index)]
+    let v=p.values;let h=p.health
+    let j=nearest_interval(ctx.leaders,p.at)
+    let f=if j<ctx.leaders.len(){ctx.leaders[j].clone()}else{Interval{at:p.at}}
+    if throttled(ctx,index){
+        out.push(Finding{title:"CPU thermal throttling",evidence:"A hardware throttle counter rose in the last few seconds.",action:"Check cooling and fan speeds in Sensors. Reduce sustained CPU load.",color:9})
+    }else if v.thermal>0&&v.thermal<=2{
+        out.push(Finding{title:"Sensor limit reached",evidence:temperature_line(p.alarm,c.unit),action:"Check Sensors for cooling problems. Heat alone does not confirm throttling."})
+    }
+    if rank_alert(c,1,v.memory,v.memory_stall,v.available)>0{
+        let evidence="Memory stalls ${hundredths(v.memory_stall)} over 10s. Available RAM ${hundredths(v.available)}.${candidate(f.memory,1)}"
+        if repeated_swap(ctx,index,c){
+            out.push(Finding{title:"Likely swap thrashing",evidence:"${h.incoming} pages/s in and ${h.outgoing} out. $evidence",action:"Save work and reduce the largest memory workloads. Compare Apps with 2.",color:9})
+        }else{
+            out.push(Finding{title:"Memory pressure",evidence,action:"Check Apps with 2 for large allocations and Growth with 3 for rising memory."})
+        }
+    }
+    if rank_alert(c,2,v.io_stall,v.io_stall,v.available)>0{
+        let busy=h.busy>=90&&h.busy<=100
+        let drive=if h.busy<=100{" Busiest disk ${h.busy}% active."}else{""}
+        out.push(Finding{title:if busy{"Likely disk saturation"}else{"I/O delays"},evidence:"Tasks waited for I/O ${hundredths(v.io_stall)} of the last 10s.$drive${candidate(f.io,2)}",action:"Check Storage for a busy drive. Stagger large transfers or backups."})
+    }
+    if rank_alert(c,0,v.cpu,v.cpu_stall,v.available)>0{
+        out.push(Finding{title:"CPU contention",evidence:"CPU ${pct(v.cpu)} busy. Runnable tasks waited ${hundredths(v.cpu_stall)} over 10s.${candidate(f.cpu,0)}",action:"Compare CPU use in Apps with 2. Defer heavy background work."})
+    }
+    if rank_alert(c,3,v.free_disk,0,0)>0{
+        out.push(Finding{title:"Low disk space",evidence:"${p.mount} has ${pct(v.free_disk)} free.",action:"Review this mount in Storage before moving or removing files."})
+    }
+    if f.rising.pid!=0&&f.rising.value>=c.growth_mib*1024&&f.duration>=60000{
+        let pace=scaled(f.rising.value,f.duration,60000)
+        out.push(Finding{title:"Sustained memory growth",evidence:"${f.rising.name} (PID ${f.rising.pid}) gained ${size(f.rising.value)} RSS in ${f.duration/1000}s, about ${size(pace)}/min.",action:"Watch Growth with 3 after the workload settles. Cache growth can resemble a leak."})
+    }
+    if !p.estimated&&v.gpu>=95&&v.gpu<=100{
+        out.push(Finding{title:"High GPU activity",evidence:"GPU activity reached ${v.gpu}%. This can be expected during rendering.",action:"Check GPU engines and VRAM. Watch a process with Enter then V in Processes.",color:7})
+    }
+    if out.is_empty(){
+        let complete=v.cpu<=100&&v.cpu_stall<=10000&&v.memory_stall<=10000&&v.io_stall<=10000
+        out.push(Finding{title:if complete{"No clear bottleneck"}else{"Limited readings"},evidence:"CPU ${pct(v.cpu)}. Stalls over 10s: CPU ${hundredths(v.cpu_stall)}, memory ${hundredths(v.memory_stall)}, I/O ${hundredths(v.io_stall)}.",action:"Open Timeline with 1 and move to a spike. Missing readings appear as —.",color:if complete{4}else{11}})
+    }
+    out
+}
+
+struct AdviceLine {content:str,color:u64}
+fn wrap_advice(mut lines:Vec<AdviceLine>,body:str,chars:u64,color:u64){
+    let line=""
+    for word in body.split(" "){
+        if !line.is_empty()&&line.len()+1+word.len()>chars{
+            lines.push(AdviceLine{content:move line,color});line=""
+        }
+        if !line.is_empty(){line.push(" ")}
+        line.push(clip(word,chars))
+    }
+    if !line.is_empty(){lines.push(AdviceLine{content:move line,color})}
+}
+fn diagnostic_panel(mut ops:Vec<Paint>,ctx:Live,mut s:App) needs {Desktop}{
+    let i=nearby(ctx,s.cursor)
+    let report=findings(ctx,s.config,i)
+    let lines=Vec.new<AdviceLine>()
+    let chars=hi(12,(s.w-44)/8)
+    for item in report{
+        if !lines.is_empty(){lines.push(AdviceLine{content:"",color:11})}
+        wrap_advice(mut lines,item.title,chars,item.color)
+        wrap_advice(mut lines,item.evidence,chars,1)
+        wrap_advice(mut lines,item.action,chars,11)
+    }
+    if i<ctx.count{
+        let watched=trace_line(ctx.traces,sample(ctx,i,99))
+        if !watched.is_empty(){
+            lines.push(AdviceLine{content:"",color:11})
+            wrap_advice(mut lines,"Inspected process",chars,7)
+            wrap_advice(mut lines,watched,chars,1)
+        }
+    }
+    let visible=hi(1,sub(s.h,157)/21)
+    s.analysis_scroll=lo(s.analysis_scroll,sub(lines.len(),visible))
+    let age=if s.cursor==0{"Now"}else{"−${s.cursor}s"}
+    text(mut ops,ctx,15,102,14,7,"Diagnostics   ·   $age")
+    if visible<lines.len(){text(mut ops,ctx,s.w-106,102,12,11,"J/K  Scroll")}
+    for j in 0..lo(visible,lines.len()-s.analysis_scroll){
+        let row=lines[s.analysis_scroll+j]
+        let y=130+j*21
+        if row.color!=1&&row.color!=11{box(mut ops,ctx,15,y-11,3,13,row.color)}
+        text(mut ops,ctx,25,y,13,row.color,row.content)
+    }
+}

@@ -67,8 +67,9 @@ fn series(v:Vec<u64>)->Series{
     Series{disk_io:if v.len()>24&&v[23]<std.u64.MAX-v[24]{v[23]+v[24]}else{std.u64.MAX},cpu:v[0],memory:v[1],gpu:v[2],storage:v[3],download:v[4],upload:v[5],
         cpu_stall:v[8],memory_stall:v[9],io_stall:v[10],thermal:v[21],free_disk:v[26],available:v[27]}
 }
-struct Point {period:u64=0,at:u64,values:Series,mount:str,alarm:str,sensor:str}
+struct Point {estimated:bool=false,health:Health=Health{},period:u64=0,at:u64,values:Series,mount:str,alarm:str,sensor:str}
 struct Delivery {
+    traces:Vec<Trace> = [],
     adaptive:bool=false,
     inbox:Inbox=Inbox{},
     leaders:Vec<Interval> = [],
@@ -81,6 +82,7 @@ struct Delivery {
     scanned:u64=0,scan:bool=false,tasks:Vec<Process> = [],data:Metrics=Metrics{}
 }
 struct Live {
+    traces:Vec<Trace> = [],
     leaders:Vec<Interval> = [],login:Login=Login{},
     probe_key:str="",probe_text:str="",
     devices:Vec<Device> = [],
@@ -95,6 +97,7 @@ fn append_point(mut ctx:Live,move point:Point){
     // allocations at the default one-second period.
     if ctx.capacity==0{ctx.capacity=lo(3602,ctx.span/(ctx.period-10)+2)}
     let stamp=point.at
+    trim_traces(mut ctx.traces,stamp,ctx.span)
     if ctx.history.len()<ctx.capacity{ctx.history.push(move point)}
     else{ctx.history[ctx.head]=move point}
     ctx.head=(ctx.head+1)%ctx.capacity
@@ -107,6 +110,7 @@ fn acquire(mut ctx:Live,lock:std.sync.Mutex<Delivery>)->u64{
         std.mem.replace(mut d,move result)
     }
     let update:u64=0
+    for r in move pending.traces{keep_trace(mut ctx.traces,move r,ctx.span);update=1}
     if pending.probe_text!=ctx.probe_text||pending.probe_key!=ctx.probe_key{ctx.probe_text=move pending.probe_text;ctx.probe_key=move pending.probe_key;update=1}
     for f in move pending.leaders{keep_interval(mut ctx.leaders,move f,ctx.span)}
     if pending.scan{startups(mut ctx.login,pending.tasks,pending.scanned);ctx.scanned=pending.scanned;ctx.tasks=move pending.tasks;update=2}
@@ -165,7 +169,7 @@ fn first_reading(stamp:u64,details:bool)->(Counters,Metrics) needs {Kernel,Nv,st
     let data=collect_metrics(mut state,stamp)
     (move state,move data)
 }
-fn recent(ctx:Live,k:u64,seconds:u64)->u64{
+fn nearby(ctx:Live,seconds:u64)->u64{
     let epoch=sample(ctx,0,99)
     if seconds>900||epoch<seconds*1000{return std.u64.MAX}
     let t=epoch-seconds*1000
@@ -181,7 +185,10 @@ fn recent(ctx:Live,k:u64,seconds:u64)->u64{
     let cadence=ctx.history[back(ctx,l)].period
     let interval=if cadence==0{ctx.period}else{cadence}
     if hi(t,stamp)-lo(t,stamp)>interval/2+80{return std.u64.MAX}
-    sample(ctx,l,k)
+    l
+}
+fn recent(ctx:Live,k:u64,seconds:u64)->u64{
+    sample(ctx,nearby(ctx,seconds),k)
 }
 fn worker(socket:str,lock:std.sync.Mutex<Delivery>,initial:u64,control:i32,ready:i32) needs {std.tasks.Tasks,Nv,Kernel,std.sys.Fs,Ipc}{
     let period=initial
@@ -287,7 +294,7 @@ fn worker(socket:str,lock:std.sync.Mutex<Delivery>,initial:u64,control:i32,ready
             }
             lock.with {mut d=>
                 if measure{
-                    let point=Point{period:if active{step}else{period},at:stamp,values:series(data.values),mount:data.mount.clone(),alarm:data.alarm.clone(),sensor:data.sensor.clone()}
+                    let point=Point{estimated:data.estimated,health:data.health,period:if active{step}else{period},at:stamp,values:series(data.values),mount:data.mount.clone(),alarm:data.alarm.clone(),sensor:data.sensor.clone()}
                     if d.points.len()<3602{d.points.push(move point)}
                     else{d.points[d.next]=move point;d.next=(d.next+1)%3602}
                     queue_flows(mut d,stamp,active&&step==2000&&period==1000,std.mem.replace(mut data.flows,[]))
@@ -322,6 +329,7 @@ fn retime(mut ctx:Live,period:u64,span:u64){
     for p in move keep{append_point(mut ctx,move p)}
     if ctx.span!=span{
         trim_intervals(mut ctx.leaders,newest,span)
+        trim_traces(mut ctx.traces,newest,span)
         for device in mut ctx.devices{
             let old=std.mem.replace(mut device.trend,Trend{})
             for d in old.slots{

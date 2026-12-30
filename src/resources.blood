@@ -73,6 +73,7 @@ fn battery_detail(full:u64,design:u64,remaining:u64,drain:u64,discharging:bool)-
 }
 
 struct ProbeState {
+    trace:Trace=Trace{},
     key:str="",at:u64=0,group:str="",cpu:u64=std.u64.MAX,
     units:Map<str,u64> = Map.new<str,u64>(),
     tcp:Map<str,Pair> = Map.new<str,Pair>(),engines:Map<str,u64> = Map.new<str,u64>()
@@ -147,6 +148,7 @@ fn tcp_rates(raw:str,sockets:Map<str,bool>,mut next:ProbeState,old:ProbeState,dt
     }
     if live==0{return "TCP  No visible connections"}
     if measured==0{return "TCP  Sampling $live connections…"}
+    next.trace.rx=scaled(rx,dt,1000);next.trace.tx=scaled(tx,dt,1000)
     "TCP  ↓ ${rate(scaled(rx,dt,1000))}   ↑ ${rate(scaled(tx,dt,1000))}   $measured/$live"
 }
 
@@ -191,6 +193,7 @@ fn drm_client(raw:str,mut totals:GpuTotals,mut next:ProbeState,old:ProbeState,dt
 }
 
 fn resource_read(key:str,mut old:ProbeState)->str needs {std.sys.Process,std.sys.Fs,Kernel}{
+    old.trace=Trace{}
     let parts=key.split(":")
     if parts.len()!=4{return ""}
     let pid=number(parts[1])
@@ -220,6 +223,7 @@ fn resource_read(key:str,mut old:ProbeState)->str needs {std.sys.Process,std.sys
     let ram=if gpu.vram==std.u64.MAX{"—"}else{size(gpu.vram)}
     let scope=scope_stats(pid,mut next,old,dt)
     if !same_task(p){old=ProbeState{};return "Process changed"}
+    next.trace.at=stamp;next.trace.pid=pid;next.trace.name=clip(p.name,32);next.trace.gpu=gpu.busy
     old=move next
     let cap=if fds.len()>2048{"\nFirst 2048 descriptors only"}else{""}
     "$network\nGPU peak engine  ${pct(gpu.busy)}   VRAM  $ram\n$scope$cap"

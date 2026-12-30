@@ -482,6 +482,7 @@ test "socket rates require the same inode and cookie" {
     let first=tcp_rates("ino:9 sk:ab bytes_received:250 bytes_sent:100",sockets,mut a,b,1000)
     assert first.contains("Sampling")
     let second=tcp_rates("ino:9 sk:ab bytes_received:450 bytes_sent:500\nino:8 sk:b bytes_sent:999",sockets,mut b,a,2000)
+    assert b.trace.rx==100&&b.trace.tx==200
     assert second.contains("100 B/s")&&second.contains("200 B/s")
     assert tcp_rates("ino:9 sk:bc bytes_received:800",sockets,mut a,b,2000).contains("Sampling")
 }

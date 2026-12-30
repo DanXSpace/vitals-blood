@@ -108,7 +108,7 @@ fn handle(ctx:Live,mut s:App,event:u64)->bool needs {Desktop,Kernel,std.sys.Fs,s
             s.cursor=graph_age(x-s.graph.x,s.graph.w-1,s.range)
             return true
         }
-        if e>=20000000000 {s.cursor=0;return true}
+        if e>=20000000000 {if !s.paused{s.cursor=0};return true}
         e=0
         for hit in s.hits {if inside(hit,x,y){e=hit.event}}
         if e==0{return true}
@@ -128,9 +128,9 @@ fn handle(ctx:Live,mut s:App,event:u64)->bool needs {Desktop,Kernel,std.sys.Fs,s
     }
     if e==99&&s.mode==.Browse{s.config.compact=true;return true}
     if s.mode==.Browse&&s.page==7{analysis_event(ctx,mut s,e);return true}
-    if e==97&&s.mode==.Browse{
+    if (e==97||e==1001)&&s.mode==.Browse{
         s.return_page=s.page;s.return_cursor=s.cursor
-        s.analysis_tab=0;s.analysis_metric=if s.page==6{if s.previous==2{3}else{lo(2,s.previous)}}else if s.page==2{4}else if s.page==3{2}else{0}
+        s.analysis_tab=if e==1001{5}else{0};s.analysis_metric=if s.page==6{if s.previous==2{3}else{lo(2,s.previous)}}else if s.page==2{4}else if s.page==3{2}else{0}
         s.page=7;s.analysis_scroll=0
         return true
     }
@@ -162,7 +162,7 @@ fn handle(ctx:Live,mut s:App,event:u64)->bool needs {Desktop,Kernel,std.sys.Fs,s
         if seconds!=0{s.range=seconds;s.cursor=0}
         return true
     }
-    if e==32{s.paused=!s.paused;s.cursor=0;return true}
+    if e==32{s.paused=!s.paused;if !s.paused{s.cursor=0};return true}
     if e==27{
         if s.page==6{
             go(mut s,s.back_page)
@@ -283,7 +283,7 @@ fn draw(mut ops:Vec<Paint>,ctx:Live,mut s:App) needs {Desktop,Kernel,std.sys.Fs,
     else if s.page==7&&s.mode==.Browse{
         let hint=match s.analysis_tab{
             0=>"← → Inspect · S Metric · Space Pause",1=>if s.reference.pid==0{"Enter Pin · J/K Scroll · S Sort"}else{"Enter Unpin · J/K Scroll · S Sort"},
-            2=>"! Sustained growth · possible leak",4=>"Units · J/K Scroll · Space Pause",_=>"Login window · first 120 seconds"
+            2=>"! Sustained growth · possible leak",4=>"Units · J/K Scroll · Space Pause",5=>"← → Time · Space Pause · 1 Timeline",_=>"Login window · first 120 seconds"
         }
         text(mut ops,ctx,14,y+23,12,11,clip(hint,(w-25)/8))
     }

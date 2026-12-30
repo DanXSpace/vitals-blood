@@ -17,6 +17,12 @@ fn workflows(dir:str) needs {std.sys.Fs,std.sys.Process,std.sys.Stdio} fails {st
     assert frames[6].contains("5 min")&&frames[7].contains("15 min")
     assert frames[8].contains("Resume")&&frames[10].contains("V Resources")
     for width in [360u64,1040]{
+        frames=simulate(dir,"54,130,32,97,54,27",width,480,["PRESSURE=memory"])
+        assert frames[5].contains("−1s")&&frames[5].contains("Memory pressure")&&frames[6].contains("-1s")
+        frames=simulate(dir,"97,54,130,131,32,32,9,27",width,480,["PRESSURE=cpu","ANALYSIS=1"])
+        assert frames[2].contains("Diagnostics")&&frames[2].contains("CPU contention")
+        assert frames[3].contains("−1s")&&frames[4].contains("Now")&&frames[5].contains("Resume")
+        assert frames[7].contains("Top contributors")
         frames=simulate(dir,"54,130,97,115,50,13,115,13,51,52,27,99,32,99",width,480,["ANALYSIS=1"])
         assert frames[3].contains("Top contributors")&&frames[3].contains("Browser")&&frames[3].contains("-1s")
         assert frames[4].contains("S Memory")&&frames[5].contains("Sort by CPU")

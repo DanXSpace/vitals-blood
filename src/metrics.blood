@@ -1,6 +1,7 @@
 namespace vitals
 
 struct Metrics {
+    health:Health=Health{},
     estimated:bool=false,chips:Vec<Gpu> = [],gpus:Vec<Gpu> = [],core_temps:Vec<str> = [],
     flows:Vec<Flow> = [],
     values:Vec<u64> = [],cores:Vec<Core> = [],pages:Vec<Vec<str>> = [],
@@ -9,6 +10,7 @@ struct Metrics {
 @derive(Copy) struct Core {id:u64,usage:u64,mhz:u64}
 @derive(Copy) struct Pair {a:u64,b:u64}
 struct Counters {
+    checks:Checks=Checks{},
     nv:u64=0,intel:Map<str,IntelCounter> = Map.new<str,IntelCounter>(),
     bar:bool=false,details:bool=true,energy:Map<str,Pair> = Map.new<str,Pair>(),power_at:u64=0,
     last:u64=0,cpu:Map<u64,Pair> = Map.new<u64,Pair>(),io:Map<str,Pair> = Map.new<str,Pair>(),
@@ -184,6 +186,14 @@ fn traffic(mut d:Metrics,mut c:Counters,stamp:u64) needs {Kernel,std.sys.Fs}{
             let id=if network{attr("/sys/class/net/$name/ifindex")}else{attr("/sys/block/$name/diskseq")}
             let key=if network{"net:$id:$name"}else{"disk:$id:$name"}
             let pair=Pair{a:a*bytes,b:b*bytes}
+            if !network&&!c.bar&&w.len()>12&&id!=std.u64.MAX{
+                let ticks=number(w[12]);let busy_key="busy:$key"
+                if c.io.get_cloned(busy_key) is .Some(old){
+                    let busy=delta(ticks,old.a,100,sub(stamp,c.last))
+                    if busy<=110&&(d.health.busy>100||busy>d.health.busy){d.health.busy=lo(100,busy)}
+                }
+                next.insert(move busy_key,Pair{a:ticks,b:0})
+            }
             let rx=std.u64.MAX;let tx=std.u64.MAX
             if c.io.get_cloned(key) is .Some(old)&&id!=std.u64.MAX{
                 rx=delta(pair.a,old.a,1000,sub(stamp,c.last))
@@ -448,6 +458,7 @@ fn collect_metrics(mut c:Counters,stamp:u64)->Metrics needs {Nv,Kernel,std.sys.F
         d.values[k+8]=n
         d.pages[if k==2{3}else{k}].push("Stalls over 10s  ${hundredths(n)}")
     }
+    if !c.bar{health_sample(mut d,mut c.checks,stamp)}
     if c.cache.values.is_empty(){c.cache=empty_metrics()}
     if stamp>=c.mounts{
         c.cache.pages[3].clear();c.cache.mount=""
@@ -471,4 +482,53 @@ fn collect_metrics(mut c:Counters,stamp:u64)->Metrics needs {Nv,Kernel,std.sys.F
     if !d.battery.is_empty(){d.pages[5].push(d.battery.clone())}
     if d.values[6]!=std.u64.MAX{d.pages[0].push("Temperature   ${d.values[6]} C")}
     d
+}
+
+// Fields are unknown until two comparable kernel readings are available.
+@derive(Copy) struct Health {
+    busy:u64=std.u64.MAX,incoming:u64=std.u64.MAX,outgoing:u64=std.u64.MAX,
+    throttle:u64=std.u64.MAX
+}
+struct Checks {
+    at:u64=0,swap:Pair=Pair{a:std.u64.MAX,b:std.u64.MAX},
+    thermal_at:u64=0,thermal:Map<u64,u64> = Map.new<u64,u64>(),retry:u64=0
+}
+fn swap_counts(raw:str)->Pair{
+    let p=Pair{a:std.u64.MAX,b:std.u64.MAX}
+    for line in raw.lines(){
+        if line.starts_with("pswpin "){p.a=number(line[7..line.len()])}
+        if line.starts_with("pswpout "){p.b=number(line[8..line.len()])}
+    }
+    p
+}
+fn health_sample(mut d:Metrics,mut checks:Checks,stamp:u64) needs {Kernel,std.sys.Fs}{
+    // No configured memory alert can trigger below 1% stalls.
+    if d.values[9]>=100&&d.values[9]<=10000&&d.values[15]>0&&d.values[15]!=std.u64.MAX{
+        let p=swap_counts(file("/proc/vmstat"))
+        let dt=sub(stamp,checks.at)
+        if dt<=5000{
+            d.health.incoming=delta(p.a,checks.swap.a,1000,dt)
+            d.health.outgoing=delta(p.b,checks.swap.b,1000,dt)
+        }
+        checks.swap=p;checks.at=stamp
+    }else{checks.at=0;checks.swap=Pair{a:std.u64.MAX,b:std.u64.MAX}}
+    if stamp<checks.retry{return}
+    let next=Map.new<u64,u64>()
+    for core in d.cores{
+        let id=core.id
+        let root="/sys/devices/system/cpu/cpu$id/thermal_throttle"
+        for k in 0..2{
+            let kind=if k==0{"core"}else{"package"}
+            let count=attr("$root/${kind}_throttle_count")
+            if count==std.u64.MAX{continue}
+            let key=id*2+k
+            if sub(stamp,checks.thermal_at)<=6000&&checks.thermal.get_cloned(key) is .Some(old)&&count>=old{
+                if d.health.throttle==std.u64.MAX{d.health.throttle=0}
+                if count>old{d.health.throttle=1}
+            }
+            next.insert(key,count)
+        }
+    }
+    checks.retry=stamp+if next.is_empty(){60000}else{4000}
+    checks.thermal=move next;checks.thermal_at=stamp
 }

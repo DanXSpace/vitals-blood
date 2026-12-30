@@ -3,14 +3,14 @@ namespace vitals
 // One owner per workload. Grouped descendants never compete with their
 // owning application. Keep names and PID only for the interval leaders.
 struct Leader {name:str="",pid:u64=0,value:u64=0,partial:bool=false}
-struct Interval {at:u64,cpu:Leader=Leader{},memory:Leader=Leader{},io:Leader=Leader{}}
+struct Interval {at:u64,rising:Leader=Leader{},duration:u64=0,cpu:Leader=Leader{},memory:Leader=Leader{},io:Leader=Leader{}}
 fn lead(mut top:Leader,p:Process,v:u64,partial:bool){
     if v==std.u64.MAX||v<=top.value{return}
     top=Leader{name:clip(p.name,48),pid:p.pid,value:v,partial}
 }
 @derive(Copy) struct Growth {
     start:u64,uid:u64,group:bool,members:u64,last:u64,rss:u64,
-    since:u64,base:u64,checkpoint:u64,prior:u64,rises:u64=0,latest:u64=0
+    since:u64,base:u64,checkpoint:u64,prior:u64,largest:u64=0,rises:u64=0,latest:u64=0
 }
 fn growth(p:Process,at:u64)->Growth{
     Growth{start:p.start,uid:p.uid,group:p.group,members:p.members,last:at,rss:p.rss,
@@ -31,14 +31,18 @@ fn profile(mut records:Map<u64,Growth>,mut tasks:Vec<Process>,stamp:u64)->Interv
                 if p.members==old.members&&stamp-old.since<=900000&&p.rss>=old.base&&p.rss+1024>=old.prior{
                     g=old;g.last=stamp;g.rss=p.rss
                     if stamp-g.checkpoint>=10000{
+                        g.largest=hi(g.largest,sub(p.rss,g.prior))
                         if p.rss>=g.prior+512{g.rises+=1;g.latest=stamp}
                         g.checkpoint=stamp;g.prior=p.rss
                     }
                     p.gain=p.rss-g.base;p.span=stamp-g.since
-                    p.sustained=p.span>=60000&&g.rises*15000>=p.span&&sub(stamp,g.latest)<=15000
+                    // Reject a single allocation followed by minor background drift.
+                    let jump=hi(g.largest,sub(p.rss,g.prior))
+                    p.sustained=p.span>=60000&&g.rises*15000>=p.span&&sub(stamp,g.latest)<=15000&&jump<=p.gain-p.gain/4
                 }
             }
         }
+        if p.sustained&&p.gain>frame.rising.value{lead(mut frame.rising,p,p.gain,false);frame.duration=p.span}
         if next.len()<4096{next.insert(p.pid,g)}
     }
     records=move next

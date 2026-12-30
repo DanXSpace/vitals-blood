@@ -200,7 +200,7 @@ fn help(mut ops:Vec<Paint>,ctx:Live,mut s:App) needs {Desktop}{
     button(mut ops,ctx,mut s,14,30,7,"< Back",27)
     text(mut ops,ctx,114,30,16,1,"Shortcuts")
     let lines:Vec<str>=[
-        "A       Analysis · 1–5 views","C       Compact / expand",",       Settings · S save","1–5     Switch tabs","6 7 8 9 CPU, memory, GPU, storage",
+        "A       Analysis · 6 Diagnostics","C       Compact / expand",",       Settings · S save","1–5     Switch tabs","6 7 8 9 CPU, memory, GPU, storage",
         "0 [ ]   60s, 5m, 15m history","J K     Select or scroll","Enter   Inspect selection",
         "B N     Previous / next device","V       Toggle full process tree","H L     Collapse / expand","G       Grouped / raw","S R     Change / reverse sort",
         "V       Resources in inspector","U       Threads in inspector","H L     Prev / next window","E       Show members in inspection",

@@ -58,27 +58,40 @@ fn basic() needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,Kernel,Nv} fails {std
     put("stats","1000 250 220 4096")?
     put("external/stats","1000 35 20 4096")?
     put("proc/net/dev","eth0: 0 0 0 0 0 0 0 0 0 0")?
-    put("proc/diskstats","8 0 sda 10 0 0 0 10 0 0 0")?
+    put("proc/diskstats","8 0 sda 10 0 0 0 10 0 0 0 0 100 100")?
+    put("proc/meminfo","MemTotal: 30000 kB\nMemAvailable: 18600 kB\nCached: 6200 kB\nSwapTotal: 10000 kB\nSwapFree: 1000 kB")?
+    put("proc/pressure/memory","some avg10=1.00 avg60=0.00 avg300=0.00 total=0")?
+    put("proc/vmstat","pswpin 100\npswpout 200")?
+    put("sys/devices/system/cpu/cpu0/thermal_throttle/core_throttle_count","7")?
     c=Counters{}
     ctx.data=collect_metrics(mut c,4000)
     assert reading(ctx,4,0)==std.u64.MAX&&reading(ctx,23,0)==std.u64.MAX
     assert reading(ctx,3,0)==75&&reading(ctx,25,0)==22&&reading(ctx,26,0)==2
     assert page(ctx,20).len()==1&&page(ctx,20)[0]=="/external"
     put("proc/net/dev","eth0: 3000 0 0 0 0 0 0 0 1500 0")?
-    put("proc/diskstats","8 0 sda 10 0 3000 0 10 0 1500 0")?
+    put("proc/diskstats","8 0 sda 10 0 3000 0 10 0 1500 0 0 1525 2000")?
+    put("proc/vmstat","pswpin 400\npswpout 800")?
     ctx.data=collect_metrics(mut c,5500)
+    assert ctx.data.health.busy==95&&ctx.data.health.incoming==200&&ctx.data.health.outgoing==400
+    put("proc/vmstat","pswpin 1\npswpout 2")?
     assert reading(ctx,4,0)==2000&&reading(ctx,5,0)==1000
     assert reading(ctx,23,0)==1024000&&reading(ctx,24,0)==512000
     put("proc/net/dev","eth0: 120 0 0 0 0 0 0 0 110 0")?
     put("proc/diskstats","8 0 sda 10 0 120 0 10 0 110 0")?
     ctx.data=collect_metrics(mut c,7000)
+    assert ctx.data.health.incoming==std.u64.MAX&&ctx.data.health.outgoing==std.u64.MAX
+    put("sys/devices/system/cpu/cpu0/thermal_throttle/core_throttle_count","8")?
     assert reading(ctx,4,0)==std.u64.MAX&&reading(ctx,24,0)==std.u64.MAX
     put("proc/net/dev","eth0: 5000 0 0 0 0 0 0 0 6000 0")?
     put("proc/diskstats","8 0 sda 10 0 5000 0 10 0 6000 0")?
     put("sys/class/net/eth0/ifindex","4")?
     put("sys/block/sda/diskseq","5")?
     ctx.data=collect_metrics(mut c,8000)
+    assert ctx.data.health.throttle==1&&ctx.data.health.busy==std.u64.MAX
     assert reading(ctx,4,0)==std.u64.MAX&&reading(ctx,23,0)==std.u64.MAX
+    put("proc/pressure/memory","some avg10=0.99 avg60=0.00 avg300=0.00 total=0")?
+    ctx.data=collect_metrics(mut c,8250)
+    assert c.checks.at==0&&ctx.data.health.incoming==std.u64.MAX
     let gpu="sys/class/drm/card7/device/"
     put("${gpu}vendor","0x1002")?
     put("${gpu}gpu_busy_percent","77")?

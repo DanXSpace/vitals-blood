@@ -94,3 +94,113 @@ test "alert controls persist separately from layout and retain the CPU pressure 
     assert !layout.notify&&!layout.compact&&layout.cpu_limit==90
     assert parse_config("cpu_limit=0").invalid
 }
+
+fn diagnostic_point(stamp:u64)->Point{
+    let v=Vec.filled<u64>(32,0)
+    v[26]=30;v[27]=5000
+    Point{at:stamp,values:series(v),mount:"/",alarm:"CPU 95 C",sensor:"cpu"}
+}
+test "diagnostics require pressure and respect settings and scan distance"{
+    let ctx=Live{};let c=parse_config("")
+    let p=diagnostic_point(5000)
+    p.values.cpu=96;p.health.busy=100
+    append_point(mut ctx,p.clone())
+    assert findings(ctx,c,0)[0].title=="No clear bottleneck"
+    p.at=6000;p.values.cpu_stall=550;p.values.io_stall=850
+    append_point(mut ctx,move p)
+    ctx.leaders.push(Interval{at:6000,cpu:Leader{name:"Worker",pid:7,value:1200},io:Leader{name:"Writer",pid:8,value:4096}})
+    let report=findings(ctx,c,0)
+    assert report.len()==2&&report[0].title=="Likely disk saturation"&&report[0].evidence.contains("Writer")
+    assert report[1].title=="CPU contention"&&report[1].evidence.contains("Worker")
+    ctx.leaders[0].at=1000;c.cpu_limit=99
+    ctx.history[1].health.busy=std.u64.MAX
+    let next=findings(ctx,c,0)
+    assert next.len()==1&&next[0].title=="I/O delays"&&!next[0].evidence.contains("Writer")
+    assert findings(ctx,c,nearby(ctx,10))[0].title=="No sample here"
+}
+test "swap churn needs sustained two way paging and concurrent pressure"{
+    let ctx=Live{};let c=parse_config("")
+    for i in 0..6{
+        let p=diagnostic_point(1000+i*1000)
+        p.values.memory_stall=400;p.health.incoming=128;p.health.outgoing=200
+        append_point(mut ctx,move p)
+    }
+    assert findings(ctx,c,0)[0].title=="Likely swap thrashing"
+    assert findings(ctx,c,1)[0].title=="Memory pressure"
+    ctx.history[2].health.outgoing=std.u64.MAX
+    assert !repeated_swap(ctx,0,c)
+    ctx.history[2].health.outgoing=0
+    assert !repeated_swap(ctx,0,c)
+    ctx.history[2].health.outgoing=200;ctx.history[2].values.memory_stall=0
+    assert !repeated_swap(ctx,0,c)
+    let p=diagnostic_point(20000)
+    p.values.memory_stall=200;p.health.incoming=300;p.health.outgoing=300
+    append_point(mut ctx,move p)
+    assert !repeated_swap(ctx,0,c)
+}
+test "a hot sensor alone does not establish throttling and old throttle events expire"{
+    let ctx=Live{};let c=parse_config("")
+    let p=diagnostic_point(1000)
+    p.values.thermal=1
+    append_point(mut ctx,p.clone())
+    assert findings(ctx,c,0)[0].title=="Sensor limit reached"
+    p.at=2000;p.health.throttle=1
+    append_point(mut ctx,move p)
+    append_point(mut ctx,diagnostic_point(3000))
+    assert findings(ctx,c,0)[0].title=="CPU thermal throttling"
+    append_point(mut ctx,diagnostic_point(10000))
+    assert !throttled(ctx,0)
+}
+test "memory growth survives exit and reports the observed rate at the cursor"{
+    let ctx=Live{};let c=parse_config("")
+    let rows:Vec<Process> = [measured(42)]
+    let records=Map.new<u64,Growth>()
+    for j in 0..31{
+        rows[0].rss+=1024
+        keep_interval(mut ctx.leaders,profile(mut records,mut rows,1000+j*2000),60000)
+    }
+    append_point(mut ctx,diagnostic_point(61000))
+    let report=findings(ctx,c,0)
+    assert report[0].evidence.contains("30 MiB/min")&&report[0].evidence.contains("Task 42")
+    c.growth_mib=40
+    assert findings(ctx,c,0)[0].title=="No clear bottleneck"
+}
+test "inspected GPU and TCP samples are time bounded and survive leaving the inspector"{
+    let ctx=Live{}
+    keep_trace(mut ctx.traces,Trace{at:1000,pid:12,name:"Player",gpu:80,rx:2048,tx:33},60000)
+    assert trace_line(ctx.traces,2000).contains("Player · GPU 80% · TCP ↓ 2 KiB/s ↑ 33 B/s")
+    assert trace_line(ctx.traces,2600).is_empty()
+    keep_trace(mut ctx.traces,Trace{at:1500,pid:17},60000)
+    assert ctx.traces.len()==1&&ctx.traces[0].pid==17
+    append_point(mut ctx,diagnostic_point(70000))
+    retime(mut ctx,1000,60000)
+    assert ctx.traces.is_empty()
+}
+test "acquiring after inspection retains intermediate probes and excludes awake time estimates"{
+    let ctx=Live{}
+    let lock=std.sync.Mutex.new(Delivery{})
+    lock.with {mut d=>
+        for j in 1..5{
+            let p=diagnostic_point(j*2000)
+            p.values.gpu=100;p.estimated=j==4
+            d.points.push(move p)
+            keep_trace(mut d.traces,Trace{at:j*2000,pid:1,gpu:j*10},900000)
+        }
+    }
+    assert acquire(mut ctx,lock)==1&&ctx.traces.len()==4
+    assert trace_line(ctx.traces,4000).contains("GPU 20%")
+    assert findings(ctx,parse_config(""),0)[0].title=="No clear bottleneck"
+    assert findings(ctx,parse_config(""),1)[0].title=="High GPU activity"
+    let _=std.sync.Mutex.into_inner(move lock)
+}
+test "one allocation with small subsequent rises is not a sustained leak candidate"{
+    let rows:Vec<Process> = [measured(12)]
+    let records=Map.new<u64,Growth>()
+    for j in 0..31{
+        if j==1{rows[0].rss+=65536}
+        rows[0].rss+=128
+        let frame=profile(mut records,mut rows,1000+j*2000)
+        assert frame.rising.pid==0
+    }
+    assert rows[0].gain>65536&&!rows[0].sustained
+}

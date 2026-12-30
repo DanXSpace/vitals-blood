@@ -93,6 +93,7 @@ fn insight(mut ops:Vec<Paint>,ctx:Live,mut s:App,y:u64)->u64 needs {Desktop}{
     let c:u64=if a.level==2{9}else{5}
     let prefix=if a.level==2{"Critical"}else{"Warning"}
     text(mut ops,ctx,14,y,13,c,"$prefix · ${t}s")
+    if s.w>=410{button(mut ops,ctx,mut s,s.w-222,y,7,"Why?",1001)}
     button(mut ops,ctx,mut s,s.w-158,y,7,"Inspect",105)
     button(mut ops,ctx,mut s,s.w-84,y,11,"Dismiss",100)
     text(mut ops,ctx,14,y+21,13,1,clip(evidence,(s.w-28)/8))
