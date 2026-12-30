@@ -49,22 +49,35 @@ fn release(tmp:str,out:str) needs {std.sys.Env,std.sys.Process,std.sys.Stdio,std
     std.sys.write_text("$out/SHA256SUMS",sums)?
     let _=run(out,["sha256sum","-c","SHA256SUMS"])
 }
-fn packages(tmp:str) needs {std.sys.Env,std.sys.Process,std.sys.Stdio,std.sys.Fs} fails {std.sys.IoError}{
+fn packages(tmp:str,publish:bool) needs {std.sys.Env,std.sys.Process,std.sys.Stdio,std.sys.Fs} fails {std.sys.IoError}{
     let _=run(".",["desktop-file-validate","packaging/vitals-blood.desktop"])
     let expected="$tmp/expected"
     std.sys.Fs.make_dir_all(expected)?
     stage(expected,false);stage(expected,true)
     assert run(expected,["find",".","-type","f"]).is_empty()
     stage(expected,false)
-    release(tmp,"$tmp/dist")?
+    let out=if publish{run(".",["realpath","dist"]).trim().clone()}else{"$tmp/dist"}
+    if publish{assert run(".",["build/vitals-blood","--version"]).trim()=="vitals-blood 1.0.0 bar-v1"}
+    release(tmp,out)?
+    if publish{aur(out)?}
+    let sums=read("$out/SHA256SUMS")
     for package in ["vitals-blood","vitals-blood-bin"]{
-        let dir="$tmp/dist/$package"
-        let _=run(dir,["env","PKGDEST=$dir","SRCDEST=$dir","BUILDDIR=$dir","makepkg","--cleanbuild","--nocolor","--nosign"])
+        let dir="$out/$package"
+        let _=run(dir,["env","PKGDEST=$dir","SRCDEST=$dir","BUILDDIR=$dir","makepkg","--force","--cleanbuild","--nocolor","--nosign"])
         let archive="$package-1.0.0-1-x86_64.pkg.tar.zst"
         assert run(dir,["pacman","-Qp",archive.clone()]).trim()=="$package 1.0.0-1"
-        std.sys.Fs.make_dir_all("$dir/root")?
-        let _=run(dir,["bsdtar","-C","root","-xf",archive.clone(),"usr"])
-        let _=run(dir,["diff","-r","$expected/usr","root/usr"])
+        let root="$tmp/check-$package"
+        std.sys.Fs.make_dir_all(root)?
+        let _=run(dir,["bsdtar","-C",root.clone(),"-xf",archive.clone(),"usr"])
+        let _=run(dir,["diff","-r","$expected/usr","$root/usr"])
         std.sys.Stdio.eprintln("PASS $package payload")
+        if publish{
+            let _=run(dir,["cp",archive.clone(),out.clone()])
+            sums.push(run(out,["sha256sum",archive.clone()]))
+        }
+    }
+    if publish{
+        std.sys.write_text("$out/SHA256SUMS",sums)?
+        std.sys.Stdio.eprintln(run(out,["sha256sum","-c","SHA256SUMS"]))
     }
 }

@@ -168,6 +168,7 @@ fn session(move config:Config,face:u64,window:u64,mut screen:Screen,lock:std.syn
     }
 }
 fn run()->u8 needs {Nv,std.tasks.Tasks,Notify,Desktop,Wayland,Startup,FontSetup,Kernel,Ipc,std.sys.Fs,std.sys.Env}{
+    if std.os.args().contains("--version"){return if bar_write("vitals-blood 1.0.0 bar-v1"){0}else{1}}
     if std.os.args().contains("--bar"){return bar_stream(preferences())}
     // glibc M_ARENA_MAX. Keep a separate arena available for the sampler
     // without retaining one for every short-lived startup task.

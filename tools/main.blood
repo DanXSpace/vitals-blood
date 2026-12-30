@@ -60,7 +60,7 @@ fn execute(a:Vec<str>) needs {OS,std.sys.Env,std.sys.Process,std.sys.Stdio,std.s
     if a.len()>0&&a[0]=="gio"{let _=run(".",["gio","launch","/usr/share/applications/vitals-blood.desktop"]);pause(10000);return}
     if std.sys.Fs.exists("main.blood")?&&std.sys.Fs.exists("../src/package.blood")?{assert OS.cd(z(".."))==0}
     if a.is_empty()||a[0]=="help"{
-        std.sys.Stdio.eprintln("Commands: build check clean test smoke privacy memory idle performance endurance churn validate native present btop reference hardware pressure record package release lifecycle clean-root aur install remove")
+        std.sys.Stdio.eprintln("Commands: build check clean test smoke privacy memory idle performance endurance churn validate native present btop reference hardware pressure record package bundle release lifecycle clean-root aur install remove")
         return
     }
     assert std.sys.Fs.exists("src/package.blood")?&&std.sys.Fs.exists("tools/package.blood")?
@@ -102,7 +102,13 @@ fn task(a:Vec<str>,tmp:str) needs {OS,std.sys.Env,std.sys.Process,std.sys.Stdio,
     if a[0]=="reference"{desktop(tmp,"reference",run(".",["realpath",a[1].clone()]).trim().clone(),if a.len()>2{num(a[2])}else{20u64},1)?;return}
     if a[0]=="validate"{validate(a);return}
     if a[0]=="present"{present(tmp,false)?;return}
-    if a[0]=="build"{std.sys.Fs.make_dir_all("build")?;let _=run("src",["env","BLOOD_CPU=generic","blood","build","--release","--opt","3","-o","../build/vitals-blood"]);let _=run(".",["strip","build/vitals-blood"]);return}
+    if a[0]=="build"||a[0]=="bundle"{
+        std.sys.Fs.make_dir_all("build")?
+        let _=run("src",["env","BLOOD_CPU=generic","blood","build","--release","--opt","3","-o","../build/vitals-blood"])
+        let _=run(".",["strip","build/vitals-blood"])
+        if a[0]=="bundle"{packages(tmp,true)?}
+        return
+    }
     if a[0]=="check"{let _=run("src",["blood","check"]);return}
     if a[0]=="clean"{let _=run(".",["rm","-f","build/vitals-blood"]);return}
     if a[0]=="clean-root"{clean_root(tmp)?;return}
@@ -111,7 +117,7 @@ fn task(a:Vec<str>,tmp:str) needs {OS,std.sys.Env,std.sys.Process,std.sys.Stdio,
     if a[0]=="record"{record(if a.len()>1{num(a[1])}else{90u64})?;return}
     if a[0]=="hardware"||a[0]=="pressure"{vm(tmp,a[0]=="pressure")?;return}
     if a[0]=="release"{release(tmp,if a.len()>1{a[1].clone()}else{"dist"})?;return}
-    if a[0]=="package"{packages(tmp)?;return}
+    if a[0]=="package"{packages(tmp,false)?;return}
     if a[0]=="install"||a[0]=="remove"{stage(a[1],a[0]=="remove");return}
     if a[0]=="smoke"{desktop("$tmp/layout","layout","build/vitals-blood",4,1)?;desktop("$tmp/live","endurance","build/vitals-blood",5,1)?;return}
     if a[0]=="memory"{

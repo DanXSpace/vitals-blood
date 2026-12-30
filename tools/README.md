@@ -21,7 +21,7 @@ Run `blood run -- COMMAND` in this directory with Blood 0.0.25. For repeated wor
 | `record [seconds]` | Write aggregate CPU, pressure and available memory to CSV. Defaults to 90 seconds. |
 | `pressure` | Record all 311 samples in a disposable KVM guest. The pressure load runs only in the guest. |
 | `hardware` | Boot the virtual battery and process workload, suspend and wake the VM, then verify shutdown. |
-| `package`, `release`, `aur`, `lifecycle`, `clean-root` | See the [Arch guide](../packaging/README.md). |
+| `bundle`, `package`, `release`, `aur`, `lifecycle`, `clean-root` | See the [Arch guide](../packaging/README.md). |
 
 Build before running live tests. The VM commands require QEMU, KVM access, bsdtar and a readable kernel image at the running kernel's module path. Hardware testing also uses iasl, Sway, fontconfig and the Arch xkeyboard-config layout. Use QEMU to override the emulator executable and VM_CPU to override the default Nehalem hardware-test CPU.
 

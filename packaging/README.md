@@ -1,4 +1,4 @@
-# Local Arch packages
+# Arch packages and releases
 
 From `tools/`, use Blood 0.0.25 as a normal user on Arch with base-devel, desktop-file-utils and Clang. Commands resolve paths from the repository root.
 
@@ -16,3 +16,9 @@ Arch requires Bash-format PKGBUILD files. The [Blood generator](../tools/arch.bl
 Use `blood run -- lifecycle` for installation, launch, upgrade and removal against disposable pacman databases with fakeroot, jq and Sway. After building both local packages, `blood run -- clean-root` resolves runtime dependencies from the pacman sync database, verifies repository hashes and exercises the desktop entry through GIO in a fresh bubblewrap root. This requires unprivileged user namespaces and curl for cache misses. ARCH_CACHE overrides the local archive cache. PACKAGE_DIR overrides the package directory.
 
 For staging alone, use `blood run -- install DIRECTORY` or `blood run -- remove DIRECTORY` with an existing staging directory. Removal checks file contents and preserves modified files.
+
+## Prepare a distribution
+
+From a clean checkout run `cd tools && blood run -- bundle`. This rebuilds the application, checks the version and stream protocol, generates both AUR recipes and compares both extracted Arch packages to the staged application. In `dist/`, run `sha256sum -c SHA256SUMS` to verify the two tarballs and two Arch packages. Use `vitals-blood-bin` for prebuilt installs. The two packages conflict by design.
+
+The GitHub Arch release workflow builds on `release/**` branches and manual runs. A pushed version tag matching the binary also creates a draft release. Review the test output and downloads before publishing. The workflow artifact includes both AUR directories with their hidden `.SRCINFO` files. Only submit those recipes after the matching GitHub archives are public. Never regenerate the archives between calculating the AUR hashes and publishing. Updating AUR requires a registered maintainer SSH key.

@@ -12,7 +12,20 @@ Vitals is a keyboard-driven system monitor built with [Blood](https://buildwithb
 
 Vitals follows your Omarchy palette and monospace font. It keeps history in memory and stops collecting when you close the window. It needs no daemon, account or upload.
 
-> **Development build** · All application source is now Blood. See the [performance results](docs/performance.md) and [migration notes](docs/blood-migration.md) for measurements, dependencies and tests. The [RC6 results](docs/validation.md) describe the earlier implementation.
+> **Built in Blood** · See the [performance results](docs/performance.md) and [migration notes](docs/blood-migration.md) for measurements, dependencies and tests. The [RC6 results](docs/validation.md) describe the earlier implementation.
+
+## Install on Omarchy or Arch Linux
+
+For x86-64 Wayland desktops, download the **vitals-blood-bin** package and **SHA256SUMS** from the same [GitHub release](https://github.com/DanXSpace/vitals-blood/releases). If no build is listed yet, use the source instructions below. In the download directory, verify the package before installing it.
+
+```sh
+pkg=vitals-blood-bin-1.0.0-1-x86_64.pkg.tar.zst
+awk -v pkg="$pkg" '$2 == pkg {print}' SHA256SUMS | sha256sum --check --strict - && sudo pacman -U "./$pkg"
+vitals-blood --version
+```
+
+The binary package needs no Blood compiler. These local packages are unsigned. The checksum detects download errors. Use the same procedure with the new filename to upgrade, or remove with `sudo pacman -R vitals-blood-bin`. If you previously installed a copy in `~/.local/bin`, check `type -a vitals-blood` for an older binary taking precedence.
+
 
 ## Build and run on Omarchy
 
@@ -40,6 +53,10 @@ omarchy plugin add https://github.com/DanXSpace/omarchy-vitals.git --enable
 ```
 
 Left-click for the live dashboard, middle-click to toggle the compact window, or right-click for the full view. Use `omarchy-shell danxspace.vitals toggle` for a keyboard binding. The sampler is shared across screens and exits when the last widget goes away. Disable it with `omarchy plugin disable danxspace.vitals`.
+
+![Vitals bar and expanded dashboard with sample history and example process names](docs/omarchy.png)
+
+*Dashboard demonstration with example process names and graph history.*
 
 ### Blood stream protocol
 
