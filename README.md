@@ -32,7 +32,12 @@ For a desktop entry and package-managed upgrades, follow the [local Arch packagi
 
 ## Omarchy bar plugin
 
-The optional **danxspace.vitals** plugin puts CPU, RAM, GPU and temperature readings in Omarchy's bar. The separate `omarchy-vitals` checkout contains the QML widget and manifest. Install this build of the Blood program first. From the application repository root run `install -Dm755 build/vitals-blood ~/.local/bin/vitals-blood` if you use a local build. From the plugin checkout run `omarchy plugin add "$PWD" --enable`. The shell must be able to find the executable on PATH.
+The optional [Vitals plugin](https://github.com/DanXSpace/omarchy-vitals) puts CPU, RAM, GPU and temperature readings in Omarchy’s bar. Install the Blood application with `--bar` support first and make sure the shell can find `vitals-blood` on PATH. After building from source, run these commands from the application repository root.
+
+```sh
+install -Dm755 build/vitals-blood ~/.local/bin/vitals-blood
+omarchy plugin add https://github.com/DanXSpace/omarchy-vitals.git --enable
+```
 
 Left-click for the live dashboard, middle-click to toggle the compact window, or right-click for the full view. Use `omarchy-shell danxspace.vitals toggle` for a keyboard binding. The sampler is shared across screens and exits when the last widget goes away. Disable it with `omarchy plugin disable danxspace.vitals`.
 
