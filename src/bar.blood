@@ -1,0 +1,89 @@
+namespace vitals
+
+// One local JSON line per sample. Keep unavailable values distinct from zero
+// and never send command lines, window titles, or paths to the shell.
+fn bar_number(n:u64)->str{if n>9007199254740991{"null"}else{"$n"}}
+fn bar_sample(d:Metrics,app:App,at:u64)->str{
+    let numbers=Vec.new<str>()
+    for i in [0u64,1,2,6,16,4,5,23,24,31]{numbers.push(bar_number(d.values[i]))}
+    let peak=std.u64.MAX
+    for gpu in d.gpus{
+        if gpu.power_mw!=std.u64.MAX&&(peak==std.u64.MAX||gpu.power_mw>peak){peak=gpu.power_mw}
+    }
+    numbers.push(bar_number(peak))
+    let alerts=Vec.new<u64>()
+    for a in app.alerts{alerts.push(a.level)}
+    let data=std.text.join(numbers,",")
+    "{\"v\":1,\"at\":$at,\"values\":[$data],\"estimated\":${d.estimated},\"alerts\":${std.json.encode(alerts)}}"
+}
+fn bar_top(tasks:Vec<Process>)->str{
+    let top=Vec.new<u64>()
+    for i in 0..tasks.len(){
+        let p=tasks[i]
+        if p.kernel||p.group||p.rss==0{continue}
+        let pos:u64=0
+        while pos<top.len()&&tasks[top[pos]].rss>=p.rss{pos+=1}
+        if pos>=5{continue}
+        if top.len()<5{top.push(i)}
+        let j=top.len()-1
+        while j>pos{let prev=top[j-1];top[j]=prev;j-=1}
+        top[pos]=i
+    }
+    let rows=Vec.new<str>()
+    for i in top{
+        let p=tasks[i]
+        let name=std.json.encode(clip(p.name,64))
+        rows.push("[$name,${p.pid},${p.rss}]")
+    }
+    "{\"v\":1,\"top\":[${std.text.join(rows,",")}]}"
+}
+fn bar_write(line:str)->bool needs {Kernel}{
+    let data=std.bytes.of_str("$line\n")
+    Kernel.write_file(1,data,data.len())==data.len().to_i64()
+}
+fn bar_stream(move config:Config)->u8 needs {Kernel,Ipc,Nv,Startup,std.sys.Fs}{
+    config.period=4000
+    let app=create(move config)
+    let ctx=Live{span:16000,period:4000}
+    let counters=Counters{details:false}
+    defer nv_close(counters.nv)
+    let due:u64=0;let last:u64=0;let awake:u64=0
+    let details=false;let refresh=false;let restore=false
+    let input=Vec.filled<u8>(64,0)
+    loop{
+        let stamp=now(7)
+        if stamp>=due{
+            let clock=now(1)
+            if last>0&&(sub(stamp,last)>sub(clock,awake)+10||sub(stamp,last)>app.config.period*2+200){
+                let nv=counters.nv
+                counters=Counters{details:false,nv}
+                app.last=0
+            }
+            let data=collect_metrics(mut counters,stamp)
+            append_point(mut ctx,Point{at:stamp,values:series(data.values),mount:data.mount.clone(),alarm:data.alarm.clone(),sensor:data.sensor.clone()})
+            evaluate(ctx,mut app,0)
+            if !bar_write(bar_sample(data,app,stamp)){return 1}
+            if last==0{release_startup_pages(false);restore=true}
+            else if restore{release_startup_pages(true);restore=false}
+            last=stamp;awake=clock;refresh=details
+            due=stamp+if restore{1000}else if details{1500}else{app.config.period}
+        }
+        if refresh&&details{
+            let handles=Handles{}
+            let before=Previous{}
+            let tasks=scan_tasks("",mut handles,mut before,stamp)
+            clear_handles(mut handles)
+            if !bar_write(bar_top(tasks)){return 1}
+            refresh=false
+        }
+        let p=PollFd{fd:0}
+        if Kernel.wait(mut p,1,sub(due,now(7)).to_i32())>0{
+            let n=Kernel.read_input(0,mut input,64)
+            if n<=0{return 0}
+            for i in 0..n.to_u64(){
+                if input[i]==43{details=true;refresh=true;due=lo(due,last+1500)}
+                if input[i]==45{details=false;refresh=false;due=last+app.config.period}
+            }
+        }
+    }
+}

@@ -25,6 +25,7 @@ shareable extern service Kernel {
     fn wait(mut p:PollFd,count:u64,timeout:i32)->i32 = "poll"
     fn notify(fd:i32,@ptr value:[u64],bytes:u64)->i64 = "write"
     fn take(fd:i32,@ptr mut value:[u64],bytes:u64)->i64 = "read"
+    fn read_input(fd:i32,@ptr mut data:[u8],bytes:u64)->i64 = "read"
     fn close(fd:i32)->i32 = "close"
     fn uid()->u32 = "getuid"
     fn pid()->i32 = "getpid"

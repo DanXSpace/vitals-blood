@@ -168,6 +168,7 @@ fn session(move config:Config,face:u64,window:u64,mut screen:Screen,lock:std.syn
     }
 }
 fn run()->u8 needs {Nv,std.tasks.Tasks,Notify,Desktop,Wayland,Startup,FontSetup,Kernel,Ipc,std.sys.Fs,std.sys.Env}{
+    if std.os.args().contains("--bar"){return bar_stream(preferences())}
     // glibc M_ARENA_MAX. Keep a separate arena available for the sampler
     // without retaining one for every short-lived startup task.
     let _=Startup.allocator(-8,2)
@@ -175,6 +176,7 @@ fn run()->u8 needs {Nv,std.tasks.Tasks,Notify,Desktop,Wayland,Startup,FontSetup,
     let _=Startup.each_image(Startup.image_callback(),std.u64.MAX-1)
     let cfg=preferences()
     if std.os.args().contains("--compact"){cfg.compact=true}
+    if std.os.args().contains("--full"){cfg.compact=false}
     let control=Kernel.event(0,0x80800)
     defer close_fd(control)
     // Grow the descriptor table once before SDL and the worker share it.

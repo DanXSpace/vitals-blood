@@ -30,6 +30,21 @@ blood run -- build
 
 For a desktop entry and package-managed upgrades, follow the [local Arch packaging guide](packaging/README.md). Choose either `vitals-blood` or `vitals-blood-bin`. The local binary build requires glibc 2.42 or newer. Neither package changes your keybindings.
 
+## Omarchy bar plugin
+
+The optional **danxspace.vitals** plugin puts CPU, RAM, GPU and temperature readings in Omarchy's bar. The separate `omarchy-vitals` checkout contains the QML widget and manifest. Install this build of the Blood program first. From the application repository root run `install -Dm755 build/vitals-blood ~/.local/bin/vitals-blood` if you use a local build. From the plugin checkout run `omarchy plugin add "$PWD" --enable`. The shell must be able to find the executable on PATH.
+
+Left-click for the live dashboard, middle-click to toggle the compact window, or right-click for the full view. Use `omarchy-shell danxspace.vitals toggle` for a keyboard binding. The sampler is shared across screens and exits when the last widget goes away. Disable it with `omarchy plugin disable danxspace.vitals`.
+
+### Blood stream protocol
+
+`vitals-blood --bar` runs without a window. It writes local, newline-delimited JSON to stdout until stdin closes. Send `+` to request the top five processes by resident memory and switch from four-second to 1.5-second sampling. Send `-` to stop process scans and return to the bar cadence. The widget handles this automatically. The sampler reads your alert settings at launch and leaves notification delivery to the desktop application.
+
+- A version 1 sample has `v`, `at` (Linux boot time in milliseconds), `values`, `estimated` (GPU awake estimate) and `alerts`. Null means unavailable. The eleven values are CPU, memory and GPU percentages, CPU and highest GPU temperatures in °C, received, sent, read and written bytes per second, then CPU and highest reported GPU power in milliwatts.
+- The five alert levels cover CPU, memory, I/O, disk space and temperature in that order. Values are 0 for clear, 1 for warning or 2 for critical.
+- A separate version 1 `top` frame holds up to five rows of process name, PID and RSS in KiB. It excludes kernel threads, synthetic groups, command arguments and window titles.
+- `--full` overrides the saved compact preference for one desktop launch. `--compact` opens the small monitor.
+
 ## Trace a slowdown
 
 1. Press `6` to see CPU history and per-core activity. Use the arrow keys to inspect the graph. Press `Space` to freeze or resume the display.

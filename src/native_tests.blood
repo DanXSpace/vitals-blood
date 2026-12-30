@@ -414,3 +414,23 @@ test "adaptive cadence survives an inbox swap and leaves suspension gaps blank"{
     append_point(mut ctx,test_point(63000))
     assert recent(ctx,0,20)==std.u64.MAX
 }
+
+test "bar stream keeps missing readings distinct from zero and exports warning levels"{
+    let data=empty_metrics()
+    data.values[1]=44;data.values[2]=0;data.values[31]=7550
+    data.gpus=[Gpu{power_mw:23000},Gpu{},Gpu{power_mw:87000}]
+    data.estimated=true
+    let app=create(parse_config(""))
+    app.alerts[2].level=2
+    assert bar_sample(data,app,123)=="{\"v\":1,\"at\":123,\"values\":[null,44,0,null,null,null,null,null,null,7550,87000],\"estimated\":true,\"alerts\":[0,0,2,0,0]}"
+}
+test "bar sends at most five raw processes ranked by RSS with JSON escaping"{
+    let tasks=Vec.new<Process>()
+    for i in 1..9{
+        tasks.push(Process{pid:i,start:1,parent:0,state:83,ticks:0,name:"p$i",rss:i*100,kernel:i==8,group:i==7})
+    }
+    tasks[5].name="a\"b\nc"
+    let expected="{\"v\":1,\"top\":[[\"a\\\"b\\nc\",6,600],[\"p5\",5,500],[\"p4\",4,400],[\"p3\",3,300],[\"p2\",2,200]]}"
+    assert bar_top(tasks)==expected
+    assert bar_top([])=="{\"v\":1,\"top\":[]}"
+}

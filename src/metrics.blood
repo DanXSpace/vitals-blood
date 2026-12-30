@@ -327,6 +327,7 @@ fn sensors(mut d:Metrics,details:bool) needs {std.sys.Fs,Kernel}{
                 if v==std.u64.MAX&&key=="power1_average"{v=attr("$root/power1_input")}
                 if v==std.u64.MAX{continue}
                 if key=="power1_average"{
+                    board.power_mw=v/1000
                     let value=if v%1000000==0{"${v/1000000} W"}else{watts(v/1000)}
                     board.lines.push("Power   $value")
                 }else{let label=if key=="freq1_input"{"Core"}else{"Memory"};board.lines.push("$label clock   ${v/1000000} MHz")}
@@ -435,7 +436,7 @@ fn collect_metrics(mut c:Counters,stamp:u64)->Metrics needs {Nv,Kernel,std.sys.F
         c.thermal=stamp+2000
     }
     d.pages[0].push("CPU power   ${watts(c.cache.values[31])}")
-    for k in [3u64,6,16,20,21,22,25,26,28,29]{d.values[k]=c.cache.values[k]}
+    for k in [3u64,6,16,20,21,22,25,26,28,29,31]{d.values[k]=c.cache.values[k]}
     d.mount=c.cache.mount.clone();d.alarm=c.cache.alarm.clone()
     d.sensor=c.cache.sensor.clone();d.battery=c.cache.battery.clone()
     d.core_temps=c.cache.core_temps.clone()

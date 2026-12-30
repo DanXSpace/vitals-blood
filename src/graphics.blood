@@ -2,7 +2,7 @@ namespace vitals
 
 struct Gpu {
     key:str="",label:str="",busy:u64=std.u64.MAX,vram:u64=std.u64.MAX,
-    temp:u64=std.u64.MAX,lines:Vec<str> = [],awake:bool=false
+    power_mw:u64=std.u64.MAX,temp:u64=std.u64.MAX,lines:Vec<str> = [],awake:bool=false
 }
 @derive(Copy) struct IntelCounter {
     at:u64=0,idle:u64=std.u64.MAX,energy:u64=std.u64.MAX
@@ -70,7 +70,7 @@ fn intel(mut g:Gpu,a:Adapter,previous:IntelCounter,stamp:u64)->IntelCounter need
     let elapsed=sub(stamp,previous.at)
     if elapsed>0&&energy!=std.u64.MAX&&energy>=previous.energy{
         let mw=(energy-previous.energy)/elapsed
-        if mw<10000000{g.lines.push("Average power   ${watts(mw)}")}
+        if mw<10000000{g.power_mw=mw;g.lines.push("Average power   ${watts(mw)}")}
     }
     if g.busy==std.u64.MAX&&idle!=std.u64.MAX{
         g.awake=true
@@ -116,6 +116,7 @@ fn graphics(mut d:Metrics,mut c:Counters,stamp:u64) needs {Kernel,Nv}{
             for chip in c.cache.chips{
                 if chip.key!=slot{continue}
                 for line in chip.lines{g.lines.push(line.clone())}
+                if chip.power_mw<10000000{g.power_mw=chip.power_mw}
                 if chip.temp<=250{g.temp=chip.temp}
             }
             let width=attr("$path/current_link_width")

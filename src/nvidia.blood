@@ -53,7 +53,7 @@ fn nvidia(mut g:Gpu,mut c:Counters,bus:str) needs {Nv}{
     let m:Vec<u64> = [0,0,0]
     if memory!=0&&Nv.nv_memory(memory,dev,mut m)==0{gpu_memory(mut g,"VRAM",m[2],m[0],m[1])}
     let power=nv_value(Nv.library_symbol(lib,c"nvmlDeviceGetPowerUsage"),dev)
-    if power<10000000{g.lines.push("Power   ${watts(power)}")}
+    if power<10000000{g.power_mw=power;g.lines.push("Power   ${watts(power)}")}
     let temp=nv_field(Nv.library_symbol(lib,c"nvmlDeviceGetTemperature"),dev,0)
     if temp<=250{g.temp=temp;g.lines.push("GPU   $temp C")}
     let fan=nv_value(Nv.library_symbol(lib,c"nvmlDeviceGetFanSpeed"),dev)
