@@ -16,6 +16,7 @@ fn open_inspection(ctx:Live,mut s:App) needs {Desktop,Kernel,std.sys.Fs,std.sys.
     pick(mut s,k)
     let i=s.rows[k].index
     s.mode=.Inspect
+    s.resources=ResourceView{}
     s.watch=observe_task(ctx.tasks[i],ctx.scanned)
     let _=track(mut s,s.selected,s.watch)
     s.destination=0
@@ -34,6 +35,15 @@ fn inspection_event(ctx:Live,mut s:App,e:u64) needs {Desktop,Kernel,std.sys.Fs,s
     if s.mode==.Confirm {
         if e==27 {s.mode=.Inspect}
         if e==121 {s.mode=.Inspect;operate(ctx,mut s,i,s.action)}
+        return
+    }
+    if s.resources.open{
+        resource_event(mut s,e)
+        return
+    }
+    if e==118&&!s.watch.exited{
+        s.resources.open=true
+        record_resource(mut s)
         return
     }
     if s.thread_view{
@@ -273,7 +283,7 @@ fn draw(mut ops:Vec<Paint>,ctx:Live,mut s:App) needs {Desktop,Kernel,std.sys.Fs,
     else if s.page==7&&s.mode==.Browse{
         let hint=match s.analysis_tab{
             0=>"← → Inspect · S Metric · Space Pause",1=>if s.reference.pid==0{"Enter Pin · J/K Scroll · S Sort"}else{"Enter Unpin · J/K Scroll · S Sort"},
-            2=>"! Sustained growth · possible leak",_=>"Login window · first 120 seconds"
+            2=>"! Sustained growth · possible leak",4=>"Units · J/K Scroll · Space Pause",_=>"Login window · first 120 seconds"
         }
         text(mut ops,ctx,14,y+23,12,11,clip(hint,(w-25)/8))
     }
@@ -281,6 +291,7 @@ fn draw(mut ops:Vec<Paint>,ctx:Live,mut s:App) needs {Desktop,Kernel,std.sys.Fs,
     else if s.mode==.Inspect||s.mode==.Confirm{
         let hint=if s.mode==.Confirm{"Esc  Cancel"}else if s.watch.exited{"Esc  Back"}else if s.paused{"Esc  Back · Space  Resume"}else{"Esc  Back · Space  Pause"}
         text(mut ops,ctx,14,y+23,12,11,hint)
+        if s.mode==.Inspect&&!s.watch.exited&&!s.thread_view&&!s.resources.open&&w>=360{button(mut ops,ctx,mut s,w-134,y+23,7,"V Resources",118)}
     }
     else{
         let cpu=temperature(metric(ctx,6),s.config.unit)

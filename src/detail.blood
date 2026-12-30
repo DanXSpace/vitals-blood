@@ -39,20 +39,29 @@ fn detail(mut ops:Vec<Paint>,ctx:Live,mut s:App,y:u64) needs {Desktop} {
         }
     }
     let lines=Vec.new<str>()
+    if s.page==3&&s.disk_key!="disk"{
+        if ctx.probe_key==s.disk_key&&!ctx.probe_text.is_empty(){
+            for line in ctx.probe_text.lines(){put_lines(mut lines,line,chars)}
+        }
+        else{put_lines(mut lines,if !s.probes_available{"SMART  Worker unavailable"}else if s.paused{"SMART  Resume to read"}else{"SMART  Waiting for drive data"},chars)}
+    }
+    if k==5&&!ctx.data.battery.is_empty(){put_lines(mut lines,ctx.data.battery,chars)}
     if k==2&&!ctx.data.gpus.is_empty(){
         for g in ctx.data.gpus{
             if g.key!=s.gpu_key{continue}
-            if g.key==ctx.pci_key&&!ctx.pci_text.is_empty(){put_lines(mut lines,ctx.pci_text,chars)}
+            if g.key==ctx.probe_key&&!ctx.probe_text.is_empty(){put_lines(mut lines,ctx.probe_text,chars)}
             for line in g.lines{put_lines(mut lines,temperature_line(line,s.config.unit),chars)}
         }
     }else{
         for j in 0..512 {
             let line=info(ctx,k,j)
+            if k==5&&!line.is_empty()&&line==ctx.data.battery{continue}
             if line.is_empty(){break}
             if k==0||k==2||k==5{line=temperature_line(line,s.config.unit)}
             put_lines(mut lines,line,chars)
         }
     }
+    if s.page==3&&s.disk_key=="disk"{put_lines(mut lines,"SMART  Select a drive with B / N",chars)}
     if k==0{
         for line in ctx.data.core_temps{put_lines(mut lines,temperature_line(line,s.config.unit),chars)}
     }
@@ -106,6 +115,7 @@ fn inspect(mut ops:Vec<Paint>,ctx:Live,mut s:App) needs {Desktop}{
     box(mut ops,ctx,14,45,w-28,1,8)
     ensure_name(ctx,mut s.rows[s.selected_row])
     text(mut ops,ctx,14,75,18,1,clip(s.rows[s.selected_row].name,(w-32)/12))
+    if s.resources.open{resource_panel(mut ops,ctx,mut s);return}
     if s.thread_view{thread_panel(mut ops,ctx,mut s);return}
     if s.mode==.Confirm {
         let kill=s.action==2
@@ -190,10 +200,10 @@ fn help(mut ops:Vec<Paint>,ctx:Live,mut s:App) needs {Desktop}{
     button(mut ops,ctx,mut s,14,30,7,"< Back",27)
     text(mut ops,ctx,114,30,16,1,"Shortcuts")
     let lines:Vec<str>=[
-        "A       Analysis · 1–4 views","C       Compact / expand",",       Settings · S save","1–5     Switch tabs","6 7 8 9 CPU, memory, GPU, storage",
+        "A       Analysis · 1–5 views","C       Compact / expand",",       Settings · S save","1–5     Switch tabs","6 7 8 9 CPU, memory, GPU, storage",
         "0 [ ]   60s, 5m, 15m history","J K     Select or scroll","Enter   Inspect selection",
         "B N     Previous / next device","V       Toggle full process tree","H L     Collapse / expand","G       Grouped / raw","S R     Change / reverse sort",
-        "U       Threads in inspector","H L     Prev / next window","E       Show members in inspection",
+        "V       Resources in inspector","U       Threads in inspector","H L     Prev / next window","E       Show members in inspection",
         "W       Cycle workspace","F       Focus window","← →     Graph / window",
         "Space   Freeze / resume","I D     Inspect / dismiss insight","/       Search",
         "Esc     Return or clear","Q       Quit","Filters · combine with spaces",

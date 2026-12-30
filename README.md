@@ -80,7 +80,7 @@ While a compact or full window launched by the plugin supplies fresh activity re
 
 ### Investigate a slowdown
 
-Press `A` to open Analysis. From a resource graph, move to the spike first and press `Space` to freeze it. Analysis carries the cursor across. Switch views with `1`–`4` or `Tab`. Press `Esc` to return.
+Press `A` to open Analysis. From a resource graph, move to the spike first and press `Space` to freeze it. Analysis carries the cursor across. Switch views with `1`–`5` or `Tab`. Press `Esc` to return.
 
 | View | What to look for |
 |---|---|
@@ -88,10 +88,27 @@ Press `A` to open Analysis. From a resource graph, move to the spike first and p
 | `2` Apps | Compare CPU per logical core, resident memory and disk I/O. Use `J` and `K` to scroll, `Enter` to pin or release the first row, or click any row. Press `S` to change the ranking while keeping the pinned app visible. |
 | `3` Growth | An orange `!` marks sustained RSS growth. Check the gain, time span and current footprint. A cache or shared pages can also grow, so this is a reason to investigate a possible leak. |
 | `4` Login | Rank your processes started in the first two minutes of the logind session by CPU time. Opening Vitals during login captures observed CPU time and peak sampled RSS. Opening later shows surviving processes with lifetime CPU time and RSS at launch of Vitals. |
+| `5` Units | Compare systemd services and Docker or Podman containers by cgroup memory, CPU and task count. Use `J` and `K` to scroll. The view checks up to 1,024 cgroup v2 directories, recognizes standard runtime names and needs no container socket. Parent services can include child workloads. |
 
-The timeline keeps the name, PID and reading of the top CPU, RSS increase and disk I/O contributors from each scan. It uses the closest scan within 2.5 seconds, even if the process has since exited. These are candidates for investigation. GPU and network charts have no per-process attribution. Group totals exclude duplicate child rows. Summed RSS can count shared pages more than once.
+The timeline keeps the name, PID and reading of the top CPU, RSS increase and disk I/O contributors from each scan. It uses the closest scan within 2.5 seconds, even if the process has since exited. These are candidates for investigation. The timeline has no GPU or network attribution. Use the live process inspector for those readings. Group totals exclude duplicate child rows. Summed RSS can count shared pages more than once.
 
 Growth tracking covers up to 4,096 non-kernel applications and standalone processes. By default, the flag requires a gain of at least 16 MiB over at least one minute, with repeated increases of at least 512 KiB at roughly ten-second checkpoints. A gap over five seconds, changed identity or changed group size starts a fresh baseline. The login list retains up to 128 entries for this run. It needs a readable logind session and leader. Short-lived processes between samples may be missed.
+
+### Inspect a process or application
+
+In **Processes**, select a row, press `Enter`, then `V`. Press `Space` to freeze and resume, or `Esc` to return to the inspector. On a small tile, use `J` and `K` to scroll.
+
+- **History** tracks CPU, memory and disk I/O while Resources is open. Use `0`, `[` and `]` for one, five and fifteen minutes, subject to the configured history length. Each plot scales independently. Grouped rows show application totals. The live counters above them describe the leader PID. Use `E` from the group inspector to inspect a member.
+- **TCP** shows download and upload rates for connections visible at both samples. The fraction counts matched connections out of the current total. Vitals matches socket inodes and cookies using `ss` from the optional Arch package `iproute2`. UDP, other network namespaces and connections that close between samples are outside this view. Shared sockets can appear under multiple processes.
+- **GPU** reports the busiest DRM engine across visible clients and their combined VRAM, preferring resident memory when available. Drivers vary in what they expose through Linux fdinfo. Shared clients can appear under multiple processes. The inspector examines up to 2,048 file descriptors. A dash indicates an unavailable value or a missing baseline.
+- **Cgroup** reports CPU, memory and task count for the entire cgroup containing the PID. This can include other processes. CPU is expressed relative to a single logical core.
+
+### Check drives and sensors
+
+In **Storage** (`4`), use `B` or `N` to select a drive. Vitals runs the optional `smartctl` reader from `smartmontools` on the selected device and reports supported counters including health, endurance used, spare capacity, media errors, power-on hours and ATA sector counts. It requests standby protection, never elevates privileges and does not start self-tests. An access error or unavailable result says nothing about drive health.
+
+In **Sensors** (`5`), look for motherboard temperatures, voltages, fan RPM, reported fan targets and alarms. For the first system battery, Vitals shows power, full capacity relative to design capacity, cycle count and estimated runtime where supported. The time estimate uses the current discharge rate and can change quickly with load.
+
 
 ### Keep a small monitor open
 
@@ -138,6 +155,7 @@ Press `6` for CPU temperatures and `5` for the full sensor list, including mothe
 | `W` · `G` | Choose a workspace or toggle process grouping |
 | `V` · `H` · `L` | Toggle the process tree, fold or expand a branch |
 | `Enter` · `U` | Inspect the selection, then open the thread list for an individual process |
+| `V` in the inspector | Open live resources and application history |
 | `B` · `N` | Previous or next GPU, network interface or disk |
 | `S` · `R` | Cycle the sort column or reverse its order |
 | `L` · `H` · `E` | Expand, collapse, or open members from group inspection |

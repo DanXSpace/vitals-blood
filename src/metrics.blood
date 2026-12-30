@@ -32,7 +32,8 @@ fn info(ctx:Live,k:u64,i:u64)->str{
 fn file(path:str)->str needs {std.sys.Fs}{std.sys.Fs.read_text(path) ?? ""}
 // Linux dirent64 has a 19-byte header. Only names are needed here.
 // Avoid querying metadata for every entry in procfs and sysfs.
-fn entries(path:str)->Vec<str> needs {Kernel}{
+fn entries(path:str)->Vec<str> needs {Kernel}{directory_names(path,false,0)}
+fn directory_names(path:str,folders:bool,limit:u64)->Vec<str> needs {Kernel}{
     let fd=Kernel.open(terminated(path),0x90000)
     if fd<0{return []}
     defer close_fd(fd)
@@ -49,9 +50,10 @@ fn entries(path:str)->Vec<str> needs {Kernel}{
             let start=at+19
             let end=start
             while end<at+len&&buf[end]!=0{end+=1}
-            if end>start&&buf[start]!=46{
+            if end>start&&buf[start]!=46&&(!folders||buf[at+18]==4){
                 let name=std.text.from_utf8_slice(buf[start..end]) ?? ""
                 if !name.is_empty(){out.push(move name)}
+                if limit>0&&out.len()>=limit{return out}
             }
             at+=len
         }
@@ -297,9 +299,19 @@ fn battery(mut d:Metrics) needs {std.sys.Fs,Kernel}{
         let n=attr("$root/capacity")
         if n<=100{
             d.values[22]=n
-            d.battery="Battery $n%  ${attribute("$root/status")}"
+            let status=attribute("$root/status")
+            d.battery="Battery $n%  $status"
             let power=battery_mw(root)
             if power!=std.u64.MAX{d.battery.push("  ${watts(power)}")}
+            let energy=attr("$root/energy_now")
+            let discharging=status=="Discharging"
+            if energy!=std.u64.MAX{
+                d.battery.push(battery_detail(attr("$root/energy_full"),attr("$root/energy_full_design"),energy,attr("$root/power_now"),discharging))
+            }else{
+                d.battery.push(battery_detail(attr("$root/charge_full"),attr("$root/charge_full_design"),attr("$root/charge_now"),magnitude("$root/current_now"),discharging))
+            }
+            let cycles=attr("$root/cycle_count")
+            if cycles<100000{d.battery.push("  ·  $cycles cycles")}
             break
         }
     }
@@ -355,7 +367,7 @@ fn sensors(mut d:Metrics,details:bool,bar:bool) needs {std.sys.Fs,Kernel}{
             if !key.ends_with("_input"){continue}
             if !key.starts_with("temp"){
                 if bar||!details&&(!gpu||!key.starts_with("fan")){continue}
-                let value=auxiliary(root,key)
+                let value=auxiliary(root,key,details)
                 if value.is_empty(){continue}
                 if gpu&&key.starts_with("fan")&&board.lines.len()<64{board.lines.push(value.clone())}
                 if details&&d.pages[5].len()<512{d.pages[5].push("$source  $value")}
@@ -403,7 +415,7 @@ fn sensors(mut d:Metrics,details:bool,bar:bool) needs {std.sys.Fs,Kernel}{
         if gpu{d.chips.push(move board)}
     }
 }
-fn auxiliary(root:str,key:str)->str needs {Kernel}{
+fn auxiliary(root:str,key:str,details:bool)->str needs {Kernel}{
     let base=key.split("_")[0].clone()
     let fan=base.starts_with("fan")
     let voltage=base.starts_with("in")
@@ -412,7 +424,14 @@ fn auxiliary(root:str,key:str)->str needs {Kernel}{
     if n==std.u64.MAX{return ""}
     let label=attribute("$root/${base}_label")
     if label.is_empty(){label=base.clone()}
-    if fan{return "$label   $n RPM"}
+    if fan{
+        let line="$label   $n RPM"
+        if !details{return line}
+        let target=attr("$root/${base}_target")
+        if target<100000{line.push("   target $target RPM")}
+        if attr("$root/${base}_alarm")==1{line.push("   Alarm")}
+        return line
+    }
     if voltage{return "$label   $n mV"}
     "$label   ${watts(n/1000)}"
 }

@@ -1,0 +1,383 @@
+namespace vitals
+
+// Optional local readers run only on the auxiliary worker. No shell,
+// escalation, network requests or writes to the monitored devices.
+fn local_read(args:Vec<str>)->str needs {std.sys.Process}{
+    let cmd=std.sys.command("/usr/bin/timeout")
+    std.sys.arg(mut cmd,"-k");std.sys.arg(mut cmd,"1");std.sys.arg(mut cmd,"2")
+    for arg in args{std.sys.arg(mut cmd,arg)}
+    try {std.sys.Process.run(cmd)?.stdout.clone()}catch{
+        std.sys.Nonzero{output}=>output.stdout.clone(),_=>""
+    }
+}
+fn smart_summary(raw:str)->str{
+    let status=""
+    let wear=""
+    let extra=""
+    for row in raw.lines(){
+        let line=row.trim()
+        if line.starts_with("SMART overall-health self-assessment test result:")||line.starts_with("SMART Health Status:"){
+            let value=line.split(":")[1].trim()
+            if value=="PASSED"||value=="OK"{status="SMART  Passed"}
+            else if value.starts_with("FAIL")||value.starts_with("BAD"){status="SMART  FAILED"}
+        }
+        if line.starts_with("Percentage Used:"){
+            let value=number(line.split(":")[1].trim().split("%")[0])
+            if value<=255{wear="  ·  $value% endurance used"}
+        }
+        if line.starts_with("Power On Hours:")||line.starts_with("Media and Data Integrity Errors:")||line.starts_with("Available Spare:"){
+            let n=number(line.split(":")[1].trim().replace(",","").split("%")[0])
+            if n!=std.u64.MAX{
+                if line.starts_with("Power On"){extra.push("\nPower on   $n h")}
+                else if line.starts_with("Media"){extra.push("\nMedia / integrity errors   $n")}
+                else if n<=100{extra.push("\nAvailable spare   $n%")}
+            }
+        }
+        // ATA attribute table. Keep the raw count only for known rows.
+        let fields=words(line)
+        if fields.len()>=10&&number(fields[9])!=std.u64.MAX{
+            let count=number(fields[9])
+            if fields[1]=="Reallocated_Sector_Ct"{extra.push("\nReallocated sectors   $count")}
+            if fields[1]=="Current_Pending_Sector"{extra.push("\nPending sectors   $count")}
+            if fields[1]=="Offline_Uncorrectable"{extra.push("\nOffline uncorrectable   $count")}
+            if fields[1]=="Power_On_Hours"{extra.push("\nPower on   $count h")}
+        }
+        if line.contains("STANDBY"){return "SMART  Device in standby"}
+        if line.contains("Permission denied"){return "SMART  Device access denied"}
+    }
+    if status.is_empty(){"SMART unavailable · check smartmontools and device access"}else{"$status$wear$extra"}
+}
+fn smart_read(key:str)->str needs {std.sys.Process,Kernel}{
+    let parts=key.split(":")
+    if parts.len()!=3||parts[0]!="disk"{return "SMART unavailable"}
+    let name=parts[2]
+    if name.is_empty()||name.contains("/")||name.contains(".")||name.len()>64{return "SMART unavailable"}
+    let seq=number(parts[1])
+    if seq==std.u64.MAX||attr("/sys/block/$name/diskseq")!=seq{return "SMART unavailable"}
+    let raw=local_read(["/usr/bin/smartctl","-n","standby","-H","-A","/dev/$name"])
+    if attr("/sys/block/$name/diskseq")!=seq{return "SMART  Device changed"}
+    smart_summary(raw)
+}
+
+fn battery_detail(full:u64,design:u64,remaining:u64,drain:u64,discharging:bool)->str{
+    let result=""
+    if full>0&&design>0&&full!=std.u64.MAX&&design!=std.u64.MAX{
+        let health=scaled(full,design,100)
+        if health<=150{result.push("  ·  Health $health%")}
+    }
+    if discharging&&remaining!=std.u64.MAX&&drain>0&&drain!=std.u64.MAX{
+        let minutes=scaled(remaining,drain,60)
+        if minutes<14400{result.push("  ·  ~${minutes/60}h ${minutes%60}m left")}
+    }
+    result
+}
+
+struct ProbeState {
+    key:str="",at:u64=0,group:str="",cpu:u64=std.u64.MAX,
+    units:Map<str,u64> = Map.new<str,u64>(),
+    tcp:Map<str,Pair> = Map.new<str,Pair>(),engines:Map<str,u64> = Map.new<str,u64>()
+}
+fn scope_label(path:str)->str{
+    let unit="";let container=""
+    for part in path.split("/"){
+        if part.ends_with(".scope"){unit="Scope  $part"}
+        if part.ends_with(".service"){unit="Service  $part"}
+        for prefix in ["docker-","libpod-"]{
+            if part.len()>prefix.len()+6&&part.starts_with(prefix)&&part.ends_with(".scope"){
+                let id=part[prefix.len()..part.len()-6].clone()
+                let runtime=if prefix=="docker-"{"Docker"}else{"Podman"}
+                container="$runtime  ${clip(id,12)}"
+            }
+        }
+    }
+    if path.contains("/docker/"){
+        let id=path.split("/docker/")[1].split("/")[0]
+        if !id.is_empty(){container="Docker  ${clip(id,12)}"}
+    }
+    if !container.is_empty(){return container}
+    if !unit.is_empty(){return unit}
+    let parts=path.split("/")
+    "Scope  ${parts[parts.len()-1]}"
+}
+fn scope_stats(pid:u64,mut next:ProbeState,old:ProbeState,dt:u64)->str needs {std.sys.Fs,Kernel}{
+    for row in file("/proc/$pid/cgroup").lines(){
+        if !row.starts_with("0::/"){continue}
+        let path=row[3..row.len()].clone()
+        if path=="/"||path.contains("/../")||path.ends_with("/.."){continue}
+        next.group=path.clone()
+        let root="/sys/fs/cgroup$path"
+        let label=scope_label(path)
+        for line in file("$root/cpu.stat").lines(){
+            if line.starts_with("usage_usec "){next.cpu=number(line[11..line.len()])}
+        }
+        let cpu=if old.group==path{delta(next.cpu,old.cpu,1,dt)}else{std.u64.MAX}
+        let ram=attr("$root/memory.current")
+        let tasks=attr("$root/pids.current")
+        let memory=if ram==std.u64.MAX{"—"}else{size(ram/1024)}
+        let count=if tasks==std.u64.MAX{"—"}else{"$tasks"}
+        return "$label\nCgroup  ${usage(cpu,false)} CPU   $memory   $count tasks"
+    }
+    "Cgroup unavailable"
+}
+fn fd_link(path:str)->str needs {Kernel}{
+    let buf=Vec.filled<u8>(256,0)
+    let n=Kernel.link(terminated(path),mut buf,256)
+    if n<=0||n>=256{return ""}
+    std.text.from_utf8_slice(buf[0..n.to_u64()]) ?? ""
+}
+fn tcp_rates(raw:str,sockets:Map<str,bool>,mut next:ProbeState,old:ProbeState,dt:u64)->str{
+    let rx:u64=0;let tx:u64=0;let measured:u64=0;let live:u64=0
+    for line in raw.lines(){
+        let inode="";let cookie=""
+        let received:u64=0;let sent:u64=0
+        for word in words(line){
+            if word.starts_with("ino:"){inode=word[4..word.len()].clone()}
+            if word.starts_with("sk:"){cookie=word[3..word.len()].clone()}
+            if word.starts_with("bytes_received:"){received=number(word[15..word.len()])}
+            if word.starts_with("bytes_sent:"){sent=number(word[11..word.len()])}
+        }
+        if !sockets.contains(inode)||cookie.is_empty()||received==std.u64.MAX||sent==std.u64.MAX{continue}
+        let key="$inode/$cookie"
+        live+=1
+        next.tcp.insert(key.clone(),Pair{a:received,b:sent})
+        if old.tcp.get_cloned(key) is .Some(prev)&&received>=prev.a&&sent>=prev.b&&dt>0{
+            if received-prev.a>=std.u64.MAX-rx||sent-prev.b>=std.u64.MAX-tx{continue}
+            rx+=received-prev.a;tx+=sent-prev.b;measured+=1
+        }
+    }
+    if live==0{return "TCP  No visible connections"}
+    if measured==0{return "TCP  Sampling $live connections…"}
+    "TCP  ↓ ${rate(scaled(rx,dt,1000))}   ↑ ${rate(scaled(tx,dt,1000))}   $measured/$live"
+}
+
+struct GpuTotals {
+    seen:Map<str,bool> = Map.new<str,bool>(),busy:u64=std.u64.MAX,vram:u64=std.u64.MAX
+}
+fn drm_client(raw:str,mut totals:GpuTotals,mut next:ProbeState,old:ProbeState,dt:u64){
+    let client="";let device="";let driver=""
+    for line in raw.lines(){
+        if line.starts_with("drm-client-id:"){client=line[14..line.len()].trim().clone()}
+        if line.starts_with("drm-pdev:"){device=line[9..line.len()].trim().clone()}
+        if line.starts_with("drm-driver:"){driver=line[11..line.len()].trim().clone()}
+    }
+    let key="$driver/$device/$client"
+    if driver.is_empty()||client.is_empty()||totals.seen.contains(key){return}
+    totals.seen.insert(key.clone(),true)
+    let resident=std.u64.MAX;let allocated=std.u64.MAX
+    for line in raw.lines(){
+        let w=words(line)
+        if w.len()<2{continue}
+        let n=number(w[1])
+        if n==std.u64.MAX{continue}
+        if w[0].starts_with("drm-engine-")&&w.len()==3&&w[2]=="ns"{
+            let id="$key/${w[0]}"
+            next.engines.insert(id.clone(),n)
+            if old.engines.get_cloned(id) is .Some(prev)&&dt>0&&n>=prev{
+                let busy=scaled(n-prev,dt*1000000,100)
+                if busy<=100{totals.busy=if totals.busy>100{busy}else{hi(totals.busy,busy)}}
+            }
+        }
+        if w[0]=="drm-resident-vram:"||w[0]=="drm-memory-vram:"{
+            let unit=if w.len()==3{w[2].clone()}else{""}
+            let kib=if unit=="KiB"{n}else if unit=="MiB"&&n<4294967296{n*1024}else if unit=="GiB"&&n<4294967296{n*1048576}else if unit=="bytes"||unit.is_empty(){n/1024}else{std.u64.MAX}
+            if w[0]=="drm-resident-vram:"{resident=kib}else{allocated=kib}
+        }
+    }
+    let bytes=if resident!=std.u64.MAX{resident}else{allocated}
+    if bytes!=std.u64.MAX{
+        if totals.vram==std.u64.MAX{totals.vram=0}
+        if bytes<std.u64.MAX-totals.vram{totals.vram+=bytes}
+    }
+}
+
+fn resource_read(key:str,mut old:ProbeState)->str needs {std.sys.Process,std.sys.Fs,Kernel}{
+    let parts=key.split(":")
+    if parts.len()!=4{return ""}
+    let pid=number(parts[1])
+    let root="/proc/$pid"
+    let .Some(p)=parse_stat(pid,file("$root/stat")) else{return "Process unavailable"}
+    p.uid=number(parts[3])
+    if p.start!=number(parts[2])||owner(root)!=p.uid{return "Process changed"}
+    let stamp=now(7)
+    let dt=sub(stamp,old.at)
+    if key!=old.key||dt>10000{old=ProbeState{}}
+    let next=ProbeState{key:key.clone(),at:stamp}
+    let sockets=Map.new<str,bool>()
+    let gpu=GpuTotals{}
+    let fds=directory_names("$root/fd",false,2049)
+    let seen:u64=0
+    for id in fds{
+        if seen>=2048{break}
+        seen+=1
+        let path=fd_link("$root/fd/$id")
+        if path.starts_with("socket:[")&&path.ends_with("]"){sockets.insert(path[8..path.len()-1].clone(),true)}
+        if path.starts_with("/dev/dri/"){drm_client(file("$root/fdinfo/$id"),mut gpu,mut next,old,dt)}
+    }
+    let network=if fds.is_empty(){"TCP  Descriptors unavailable"}else if sockets.is_empty(){"TCP  No visible sockets"}else{
+        let raw=local_read(["/usr/bin/ss","-HtineO"])
+        if raw.is_empty(){"TCP  No data · check iproute2"}else{tcp_rates(raw,sockets,mut next,old,dt)}
+    }
+    let ram=if gpu.vram==std.u64.MAX{"—"}else{size(gpu.vram)}
+    let scope=scope_stats(pid,mut next,old,dt)
+    if !same_task(p){old=ProbeState{};return "Process changed"}
+    old=move next
+    let cap=if fds.len()>2048{"\nFirst 2048 descriptors only"}else{""}
+    "$network\nGPU peak engine  ${pct(gpu.busy)}   VRAM  $ram\n$scope$cap"
+}
+
+struct ResourceView {
+    open:bool=false,info:str="",scroll:u64=0,range:u64=60,
+    activity:Trend=Trend{},disk:Trend=Trend{},last:u64=0,pss:bool=false
+}
+fn probe_request(s:App)->str{
+    if !s.probes_available||s.hidden||s.paused{return ""}
+    if s.mode==.Inspect&&s.resources.open&&!s.watch.exited{
+        return "task:${s.selected.pid}:${s.selected.start}:${s.watch.uid}"
+    }
+    if s.config.compact||s.mode!=.Browse{return ""}
+    if s.page==7&&s.analysis_tab==4{return "units"}
+    if s.page==3&&s.disk_key.starts_with("disk:"){return s.disk_key.clone()}
+    if gpu_page(s)&&s.gpu_key.starts_with("gpu/AMD/"){return s.gpu_key.clone()}
+    ""
+}
+fn record_resource(mut s:App){
+    let w=s.watch
+    if w.exited||w.dot.at<=s.resources.last{return}
+    let span=s.config.minutes*60
+    if s.resources.pss!=w.pss{s.resources.activity=Trend{}}
+    s.resources.pss=w.pss
+    record_pair(mut s.resources.activity,w.dot,span)
+    record_pair(mut s.resources.disk,Dot{at:w.dot.at,a:w.io},span)
+    s.resources.last=w.dot.at
+}
+fn resource_event(mut s:App,e:u64){
+    if e==27||e==118{s.resources.open=false;return}
+    if e==32{s.paused=!s.paused}
+    if e==106||e==129||e==135{s.resources.scroll+=1}
+    if e==107||e==128||e==134{s.resources.scroll=sub(s.resources.scroll,1)}
+    if e==48||e==91||e==93{
+        let span=range_seconds(s.config.minutes,if e==48{0}else if e==91{1}else{2})
+        if span>0{s.resources.range=span}
+    }
+}
+fn resource_panel(mut ops:Vec<Paint>,ctx:Live,mut s:App) needs {Desktop}{
+    let width=s.w-28
+    let chars=width/8
+    let span=s.resources.range
+    let scope=if s.selected.grouped==1{"Leader PID"}else{"Process"}
+    let lines=Vec.new<str>()
+    let data=if s.watch.exited{"Process no longer visible"}else if s.resources.info.is_empty(){if !s.probes_available{"Counters unavailable"}else if s.paused{"Resume for live counters"}else{"Reading counters…"}}else{s.resources.info.clone()}
+    for line in data.lines(){
+        if line.starts_with("Scope  ")||line.starts_with("Service  "){lines.push(clip(line,chars))}
+        else{put_lines(mut lines,line,chars)}
+    }
+    let w=s.watch
+    let cpu=usage(w.dot.a,w.partial)
+    let ram=size(w.dot.b)
+    let method=if w.pss{"PSS"}else{"RSS"}
+    let io=if w.io==std.u64.MAX{"—"}else{"${size(w.io)}/s"}
+    let subject=if s.selected.grouped==1{"Application"}else{"Process"}
+    let heading=lines.len()
+    put_lines(mut lines,"$subject   ${span/60} min   0 [ ] range",chars)
+    if s.h<303+lines.len()*23{put_lines(mut lines,"CPU $cpu   $method $ram   Disk $io",chars)}
+    let visible=hi(1,sub(s.h,171)/23)
+    s.resources.scroll=lo(s.resources.scroll,sub(lines.len(),visible))
+    let help=if visible<lines.len(){"J/K scroll"}else{"V back"}
+    text(mut ops,ctx,14,101,13,11,"$scope   ·   $help")
+    let y:u64=126
+    for i in 0..lo(visible,lines.len()-s.resources.scroll){
+        let j=s.resources.scroll+i
+        text(mut ops,ctx,14,y,12,if j==heading{7}else if j==0{4}else if j==1{5}else{1},lines[j])
+        y+=23
+    }
+    let h=lo(148,sub(s.h,y+45)/3)
+    if h<44{return}
+    for i in 0..3{
+        let title=if i==0{"CPU   $cpu"}else if i==1{"$method   $ram"}else{"Disk I/O   $io"}
+        let color=if i==2{6u64}else{2+i}
+        text(mut ops,ctx,14,y,12,color,title)
+        if s.w>=420{
+            text(mut ops,ctx,s.w-155,y,12,11,"−${span/60} min      Now")
+        }
+        if i==2{let _=trend_plot(mut ops,ctx,s.resources.disk,w.dot.at,2000,span,false,14,y+6,width,h-26,color,false)}
+        else{let _=trend_plot(mut ops,ctx,s.resources.activity,w.dot.at,2000,span,i==1,14,y+6,width,h-26,color,false)}
+        y+=h
+    }
+}
+
+struct UnitSample {name:str,cpu:u64,ram:u64,tasks:u64}
+fn unit_name(path:str)->str{
+    let names=path.split("/")
+    let name=names[names.len()-1]
+    if name.ends_with(".service"){return name.clone()}
+    if (name.starts_with("docker-")||name.starts_with("libpod-"))&&name.ends_with(".scope")||names.len()>1&&names[names.len()-2]=="docker"{
+        return scope_label(path)
+    }
+    ""
+}
+fn unit_sample(mut old:ProbeState)->str needs {std.sys.Fs,Kernel}{
+    let stamp=now(7)
+    let dt=sub(stamp,old.at)
+    let next=ProbeState{key:"units",at:stamp}
+    let paths:Vec<str> = ["/sys/fs/cgroup"]
+    let rows=Vec.new<UnitSample>()
+    let st=Vec.filled<u64>(20,0)
+    let i:u64=0
+    while i<paths.len(){
+        let path=paths[i].clone();i+=1
+        if paths.len()<1024{
+            for name in directory_names(path,true,1024-paths.len()){paths.push("$path/$name")}
+        }
+        let name=unit_name(path)
+        if name.is_empty()||Kernel.stats(terminated(path),mut st)!=0{continue}
+        let id="$path:${st[1]}"
+        let ram=attr("$path/memory.current")
+        let tasks=attr("$path/pids.current")
+        let cpu=std.u64.MAX
+        for line in file("$path/cpu.stat").lines(){
+            if !line.starts_with("usage_usec "){continue}
+            let n=number(line[11..line.len()])
+            if dt>0&&dt<=10000&&old.units.get_cloned(id) is .Some(previous){cpu=delta(n,previous,1,dt)}
+            next.units.insert(id.clone(),n)
+        }
+        if tasks==0&&ram==0{continue}
+        rows.push(UnitSample{name:move name,cpu,ram,tasks})
+    }
+    old=move next
+    rows.sort_by(|a:UnitSample,b:UnitSample|->std.Ordering{
+        if a.ram==b.ram{.Equal}else if b.ram==std.u64.MAX||a.ram!=std.u64.MAX&&a.ram>b.ram{.Less}else{.Greater}
+    })
+    let result=if paths.len()>=1024{"First 1024 cgroups"}else if rows.is_empty(){"No visible cgroup v2 services or containers"}else{"${rows.len()} units by memory"}
+    for r in rows{
+        let mem=if r.ram==std.u64.MAX{"—"}else{size(r.ram/1024)}
+        let count=if r.tasks==std.u64.MAX{"—"}else{"${r.tasks}"}
+        result.push("\n${r.name}\t${usage(r.cpu,false)}\t$mem\t$count")
+    }
+    result
+}
+fn unit_panel(mut ops:Vec<Paint>,ctx:Live,mut s:App) needs {Desktop}{
+    if ctx.probe_key!="units"||ctx.probe_text.is_empty(){
+        text(mut ops,ctx,14,105,13,11,if !s.probes_available{"Unit worker unavailable"}else if s.paused{"Resume for unit data"}else{"Reading services and containers…"})
+        return
+    }
+    let lines=ctx.probe_text.lines()
+    let wide=s.w>=480
+    let x=s.w-if wide{260u64}else{172u64}
+    let count=lines.len()-1
+    let visible=hi(1,sub(s.h,182)/23)
+    s.analysis_scroll=lo(s.analysis_scroll,sub(count,visible))
+    text(mut ops,ctx,14,102,13,11,clip(lines[0],(s.w-28)/8))
+    text(mut ops,ctx,14,128,12,7,if wide{"Service or container"}else{"Unit"})
+    text(mut ops,ctx,x,128,12,7,"CPU")
+    text(mut ops,ctx,x+80,128,12,7,"Memory")
+    if wide{text(mut ops,ctx,x+183,128,12,7,"Tasks")}
+    for i in 0..lo(visible,count-s.analysis_scroll){
+        let row=lines[i+1+s.analysis_scroll].split("\t")
+        if row.len()!=4{continue}
+        let y=151+i*23
+        text(mut ops,ctx,14,y,12,1,clip(row[0],(x-22)/8))
+        text(mut ops,ctx,x,y,12,2,row[1])
+        text(mut ops,ctx,x+80,y,12,3,row[2])
+        if wide{text(mut ops,ctx,x+183,y,12,11,row[3])}
+    }
+}

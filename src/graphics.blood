@@ -168,25 +168,28 @@ fn pci_sample(key:str)->str needs {Kernel}{
 }
 // Some drivers block for the whole measurement. Never hold the
 // delivery lock or stall regular sampling during the sysfs read.
-fn auxiliary_worker(lock:std.sync.Mutex<Delivery>,fd:i32,ready:i32) needs {Kernel,Nv,Notify}{
+fn auxiliary_worker(lock:std.sync.Mutex<Delivery>,fd:i32,ready:i32) needs {Kernel,Nv,Notify,std.sys.Process,std.sys.Fs}{
+    let state=ProbeState{}
     let sink=Notifier{};let tried=false
     defer {if sink.finish!=0{Notify.finish(sink.finish)}}
     let p=PollFd{fd}
     loop{
-        let (quit,key,body)=lock.with {mut d=>(d.quit,d.pci_key.clone(),std.mem.replace(mut d.inbox.body,""))}
+        let (quit,key,body)=lock.with {mut d=>(d.quit,d.probe_key.clone(),std.mem.replace(mut d.inbox.body,""))}
         if quit{return}
         if !body.is_empty(){
             if !tried{sink=notifier();tried=true}
             if !deliver(sink,body){lock.with {mut d=>d.inbox.failed=true};wake(ready)}
         }
         let delay:i32 = -1
+        if state.key!=key{state=ProbeState{}}
         if !key.is_empty(){
-            let line=pci_sample(key)
+            let line=if key=="units"{unit_sample(mut state)}else if key.starts_with("task:"){resource_read(key,mut state)}
+                else if key.starts_with("disk:"){smart_read(key)}else{pci_sample(key)}
             let changed=lock.with {mut d=>
-                if d.pci_key==key&&d.pci_text!=line{d.pci_text=move line;true}else{false}
+                if d.probe_key==key&&d.probe_text!=line{d.probe_text=move line;true}else{false}
             }
             if changed{wake(ready)}
-            delay=if changed{1000}else{3000}
+            delay=if key.starts_with("disk:"){60000}else if key=="units"||key.starts_with("task:"){2000}else if changed{1000}else{3000}
         }
         if Kernel.wait(mut p,1,delay)>0{drain(fd)}
     }

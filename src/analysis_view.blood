@@ -133,15 +133,15 @@ fn analysis_view(mut ops:Vec<Paint>,ctx:Live,mut s:App) needs {Desktop}{
     text(mut ops,ctx,15,30,19,7,"Analysis")
     button(mut ops,ctx,mut s,w-153,29,if s.paused{5}else{4},if s.paused{"Resume"}else{"Pause"},32)
     button(mut ops,ctx,mut s,w-78,29,7,"< Back",27)
-    let names:Vec<str> = ["Timeline","Apps","Growth","Login"]
-    let step=(w-20)/4
-    for i in 0..4{
+    let names:Vec<str> = ["Timeline","Apps","Growth","Login","Units"]
+    let step=(w-20)/5
+    for i in 0..5{
         let x=14+i*step;let active=i==s.analysis_tab
-        text(mut ops,ctx,x,65,13,if active{7}else{11},if w>=460{"${i+1}  ${names[i]}"}else{names[i].clone()})
+        text(mut ops,ctx,x,65,13,if active{7}else{11},if w<350{"${i+1}"}else if w<400&&i==0{"Time"}else if w>=540{"${i+1}  ${names[i]}"}else{names[i].clone()})
         box(mut ops,ctx,x,74,step-8,if active{2}else{1},if active{7}else{8})
         tap(mut s,x,43,step-4,36,49+i)
     }
-    if s.analysis_tab==0{timeline(mut ops,ctx,mut s)}else{comparison(mut ops,ctx,mut s)}
+    if s.analysis_tab==4{unit_panel(mut ops,ctx,mut s)}else if s.analysis_tab==0{timeline(mut ops,ctx,mut s)}else{comparison(mut ops,ctx,mut s)}
 }
 fn analysis_event(ctx:Live,mut s:App,e:u64){
     if s.analysis_tab==1&&(e==13||e>=7000000){
@@ -156,8 +156,8 @@ fn analysis_event(ctx:Live,mut s:App,e:u64){
     }
     if e==27||e==97{s.page=s.return_page;s.cursor=s.return_cursor;return}
     if e==32{s.paused=!s.paused;return}
-    if e==9||e>=49&&e<=52{
-        s.analysis_tab=if e==9{(s.analysis_tab+1)%4}else{e-49}
+    if e==9||e>=49&&e<=53{
+        s.analysis_tab=if e==9{(s.analysis_tab+1)%5}else{e-49}
         s.analysis_scroll=0;return
     }
     if s.analysis_tab==0{

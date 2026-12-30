@@ -457,3 +457,76 @@ test "the bar backs off only for quiet samples without pending alerts" {
     v[2]=72
     assert bar_interval(v,[],true)==4000
 }
+
+test "drive health distinguishes failure, blocked access and standby" {
+    let nvme=smart_summary("SMART Health Status: OK\nPower On Hours: 1,245\nAvailable Spare: 97%\nMedia and Data Integrity Errors: 0")
+    assert nvme.contains("1245 h")&&nvme.contains("97%")&&nvme.contains("errors   0")
+    let ata=smart_summary("SMART Health Status: OK\n5 Reallocated_Sector_Ct 0x0033 100 100 002 Pre-fail Always - 23")
+    assert ata.contains("Reallocated sectors   23")
+    assert smart_summary("SMART overall-health self-assessment test result: PASSED\nPercentage Used: 13%").contains("13% endurance")
+    assert smart_summary("SMART Health Status: FAILED").contains("FAILED")
+    assert smart_summary("Permission denied").contains("denied")
+    assert smart_summary("Device is in STANDBY mode").contains("standby")
+    assert smart_summary("").contains("unavailable")
+}
+test "battery health and ETA use matching units and skip invalid rates" {
+    assert battery_detail(41000,50000,30000,12000,true).contains("82%  ·  ~2h 30m")
+    assert !battery_detail(41000,0,30000,12000,false).contains("left")
+    assert battery_detail(1,0,10,0,true).is_empty()
+}
+test "socket rates require the same inode and cookie" {
+    let sockets=Map.new<str,bool>()
+    sockets.insert("9",true)
+    let a=ProbeState{}
+    let b=ProbeState{}
+    let first=tcp_rates("ino:9 sk:ab bytes_received:250 bytes_sent:100",sockets,mut a,b,1000)
+    assert first.contains("Sampling")
+    let second=tcp_rates("ino:9 sk:ab bytes_received:450 bytes_sent:500\nino:8 sk:b bytes_sent:999",sockets,mut b,a,2000)
+    assert second.contains("100 B/s")&&second.contains("200 B/s")
+    assert tcp_rates("ino:9 sk:bc bytes_received:800",sockets,mut a,b,2000).contains("Sampling")
+}
+test "DRM duplicate client handles count once and resets do not wrap" {
+    let prefix="drm-driver: amdgpu\ndrm-client-id: 10\ndrm-pdev: 03:00.0\ndrm-resident-vram: 5 MiB\ndrm-engine-gfx: "
+    let a=ProbeState{};let b=ProbeState{}
+    let gpu=GpuTotals{}
+    drm_client("${prefix}12 ns",mut gpu,mut a,b,1000)
+    assert gpu.busy==std.u64.MAX
+    gpu=GpuTotals{}
+    for i in 0..2{drm_client("${prefix}500000012 ns",mut gpu,mut b,a,2000)}
+    assert gpu.busy==25&&gpu.vram==5120
+    gpu=GpuTotals{}
+    drm_client("${prefix}3 ns",mut gpu,mut a,b,2000)
+    assert gpu.busy==std.u64.MAX
+}
+test "systemd, Docker and Podman cgroups" {
+    assert unit_name("/system.slice/web.service")=="web.service"
+    assert unit_name("/docker/abc")=="Docker  abc"
+    assert unit_name("/system.slice/docker-abc.scope")=="Docker  abc"
+    assert unit_name("/user.slice/libpod-abc.scope")=="Podman  abc"
+    assert unit_name("/user.slice").is_empty()
+}
+
+test "collect extra resources only for the active view and matching task" {
+    let s=create(parse_config(""))
+    assert probe_request(s).is_empty()
+    s.page=3;s.disk_key="disk:12:nvme0n1"
+    assert probe_request(s)==s.disk_key
+    s.page=7;s.analysis_tab=4
+    assert probe_request(s)=="units"
+    s.paused=true
+    assert probe_request(s).is_empty()
+    s.paused=false;s.mode=.Inspect
+    s.selected=Identity{pid:72,start:310,grouped:1}
+    s.watch=Watch{uid:102,dot:Dot{at:2000,a:350,b:1024},io:120}
+    assert probe_request(s).is_empty()
+    resource_event(mut s,93)
+    s.resources.open=true
+    assert probe_request(s)=="task:72:310:102"
+    record_resource(mut s)
+    assert pair_at(s.resources.activity,2000,0,2000).a==350
+    assert pair_at(s.resources.disk,2000,0,2000).a==120
+    s.watch.exited=true
+    assert probe_request(s).is_empty()
+    s.watch.exited=false;s.hidden=true
+    assert probe_request(s).is_empty()
+}

@@ -114,8 +114,19 @@ fn basic() needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,Kernel,Nv} fails {std
     put("${sysbat}capacity","75")?
     put("${sysbat}status","Charging")?
     put("${sysbat}power_now","12500000")?
+    put("${sysbat}energy_now","25000000")?
+    put("${sysbat}energy_full","45000000")?
+    put("${sysbat}energy_full_design","50000000")?
+    put("${sysbat}cycle_count","312")?
     ctx.data=collect_metrics(mut c,18000)
     assert ctx.data.battery.contains("12.5 W")
+    assert ctx.data.battery.contains("Health 90%")&&ctx.data.battery.contains("312 cycles")
+    assert !ctx.data.battery.contains("left")
+    put("${sysbat}status","Discharging")?
+    let discharge=empty_metrics()
+    battery(mut discharge)
+    assert discharge.battery.contains("~2h 0m left")
+    put("${sysbat}status","Charging")?
     command(["rm","${sysbat}power_now".clone()])
     put("${sysbat}current_now","-1500000")?
     put("${sysbat}voltage_now","12000000")?
@@ -481,13 +492,15 @@ fn hardware_metrics() needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,Kernel,Nv}
     put("$root/hwmon3/name","nct6775")?
     put("$root/hwmon3/fan2_label","Chassis")?
     put("$root/hwmon3/fan2_input","0")?
+    put("$root/hwmon3/fan2_target","1200")?
+    put("$root/hwmon3/fan2_alarm","1")?
     put("$root/hwmon3/in0_label","Vcore")?
     put("$root/hwmon3/in0_input","1150")?
     let d=collect_metrics(mut c,1000)
     assert d.gpus.len()==3&&d.values[2]==85
     assert d.core_temps.len()==1&&d.core_temps[0].contains("Core 7   55 C")
     let board=std.text.join(d.pages[5],"\n")
-    assert board.contains("Chassis   0 RPM")&&board.contains("Vcore   1150 mV")
+    assert board.contains("Chassis   0 RPM   target 1200 RPM   Alarm")&&board.contains("Vcore   1150 mV")
     assert pci_sample("gpu/AMD/card1")=="PCIe est.   RX ≤ 1 MiB/s   TX ≤ 2 MiB/s"
     put("$intel/tile0/gt0/gtidle/idle_residency_ms","1600")?
     put("$intel/hwmon/hwmon9/energy1_input","15200000")?

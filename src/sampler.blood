@@ -72,7 +72,7 @@ struct Delivery {
     adaptive:bool=false,
     inbox:Inbox=Inbox{},
     leaders:Vec<Interval> = [],
-    pci_key:str="",pci_text:str="",
+    probe_key:str="",probe_text:str="",
     period:u64=0,
     target:ThreadTarget=ThreadTarget{},thread_lines:Vec<ThreadRow> = [],thread_ready:bool=false,
     frames:Vec<FlowFrame> = [],frame_head:u64=0,
@@ -82,7 +82,7 @@ struct Delivery {
 }
 struct Live {
     leaders:Vec<Interval> = [],login:Login=Login{},
-    pci_key:str="",pci_text:str="",
+    probe_key:str="",probe_text:str="",
     devices:Vec<Device> = [],
     scanned:u64=0,
     tasks:Vec<Process> = [],data:Metrics=Metrics{},history:Vec<Point> = [],head:u64=0,count:u64=0,capacity:u64=0,
@@ -103,11 +103,11 @@ fn append_point(mut ctx:Live,move point:Point){
 }
 fn acquire(mut ctx:Live,lock:std.sync.Mutex<Delivery>)->u64{
     let pending=lock.with {mut d =>
-        let result=Delivery{adaptive:d.adaptive,inbox:std.mem.replace(mut d.inbox,Inbox{}),pci_key:d.pci_key.clone(),pci_text:d.pci_text.clone(),period:d.period,visible:d.visible,quit:d.quit,details:d.details}
+        let result=Delivery{adaptive:d.adaptive,inbox:std.mem.replace(mut d.inbox,Inbox{}),probe_key:d.probe_key.clone(),probe_text:d.probe_text.clone(),period:d.period,visible:d.visible,quit:d.quit,details:d.details}
         std.mem.replace(mut d,move result)
     }
     let update:u64=0
-    if pending.pci_text!=ctx.pci_text||pending.pci_key!=ctx.pci_key{ctx.pci_text=move pending.pci_text;ctx.pci_key=move pending.pci_key;update=1}
+    if pending.probe_text!=ctx.probe_text||pending.probe_key!=ctx.probe_key{ctx.probe_text=move pending.probe_text;ctx.probe_key=move pending.probe_key;update=1}
     for f in move pending.leaders{keep_interval(mut ctx.leaders,move f,ctx.span)}
     if pending.scan{startups(mut ctx.login,pending.tasks,pending.scanned);ctx.scanned=pending.scanned;ctx.tasks=move pending.tasks;update=2}
     if !pending.points.is_empty(){

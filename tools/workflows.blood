@@ -12,6 +12,10 @@ fn simulate(dir:str,events:str,w:u64,h:u64,options:Vec<str>)->Vec<str> needs {st
 fn workflows(dir:str) needs {std.sys.Fs,std.sys.Process,std.sys.Stdio} fails {std.sys.IoError}{
     let frames=Vec.new<str>()
     let settings="$dir/vitals-blood"
+    frames=simulate(dir,"97,53,27,13,118,91,93,32,32,27,27",1024,720,[])
+    assert frames[2].contains("Reading services")&&frames[5].contains("Reading counters")
+    assert frames[6].contains("5 min")&&frames[7].contains("15 min")
+    assert frames[8].contains("Resume")&&frames[10].contains("V Resources")
     for width in [360u64,1040]{
         frames=simulate(dir,"54,130,97,115,50,13,115,13,51,52,27,99,32,99",width,480,["ANALYSIS=1"])
         assert frames[3].contains("Top contributors")&&frames[3].contains("Browser")&&frames[3].contains("-1s")

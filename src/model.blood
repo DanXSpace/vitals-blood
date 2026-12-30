@@ -8,6 +8,7 @@ struct App {
     reference:Identity=Identity{},reference_uid:u64=0,
     analysis_tab:u64=0,analysis_sort:u64=0,analysis_metric:u64=0,analysis_scroll:u64=0,return_cursor:u64=0,return_page:u64=0,
     settings:Settings=Settings{},
+    probes_available:bool=true,resources:ResourceView=ResourceView{},
     thread_view:bool=false,thread_scroll:u64=0,thread_lines:Vec<ThreadRow> = [],thread_ready:bool=false,
     gpu_key:str="",net_key:str="net",disk_key:str="disk",
     traces:Vec<TaskTrace> = [],watch:Watch=Watch{},

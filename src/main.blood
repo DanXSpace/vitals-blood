@@ -22,6 +22,7 @@ fn session(move config:Config,face:u64,window:u64,mut screen:Screen,lock:std.syn
     let font_stamp=modified(font_config)
     let colour_stamp=modified(colours_file)
     let app=create(move config)
+    app.probes_available=pci>=0
     let small=app.config.compact
     let mini=MiniWindow{};let placed=false
     let saved_w:i32=1040;let saved_h:i32=720
@@ -39,6 +40,13 @@ fn session(move config:Config,face:u64,window:u64,mut screen:Screen,lock:std.syn
         }
         if !app.hidden&&!app.paused&&app.mode==.Inspect{
             if follow(mut app,lock){dirty=true}
+            if app.resources.open{
+                record_resource(mut app)
+                let changed=lock.with {mut d=>
+                    if d.probe_key==requested&&app.resources.info!=d.probe_text{app.resources.info=d.probe_text.clone();true}else{false}
+                }
+                if changed{dirty=true}
+            }
             if app.thread_view{
                 let changed=lock.with {mut d=>
                     let ready=d.thread_ready
@@ -134,10 +142,11 @@ fn session(move config:Config,face:u64,window:u64,mut screen:Screen,lock:std.syn
             placed=compact
         }
         if pci>=0{
-            let key=if gpu_page(app)&&!compact&&!app.hidden&&!app.paused&&app.gpu_key.starts_with("gpu/AMD/"){app.gpu_key.clone()}else{""}
+            let key=probe_request(app)
             if key!=requested{
+                if app.resources.open&&!key.is_empty(){app.resources.info=""}
                 requested=key.clone()
-                lock.with {mut d=>d.pci_key=move key;d.pci_text=""}
+                lock.with {mut d=>d.probe_key=move key;d.probe_text=""}
                 wake(pci)
             }
         }
@@ -191,7 +200,7 @@ fn session(move config:Config,face:u64,window:u64,mut screen:Screen,lock:std.syn
         dirty=true
     }
 }
-fn run()->u8 needs {Nv,std.tasks.Tasks,Notify,Desktop,Wayland,Startup,FontSetup,Kernel,Ipc,std.sys.Fs,std.sys.Env}{
+fn run()->u8 needs {Nv,std.tasks.Tasks,Notify,Desktop,Wayland,Startup,FontSetup,Kernel,Ipc,std.sys.Fs,std.sys.Env,std.sys.Process}{
     if std.os.args().contains("--version"){return if bar_write("vitals-blood 1.0.0 bar-v1"){0}else{1}}
     if std.os.args().contains("--bar"){return bar_stream(preferences(),false)}
     // glibc M_ARENA_MAX. Keep a separate arena available for the sampler
@@ -227,7 +236,7 @@ fn run()->u8 needs {Nv,std.tasks.Tasks,Notify,Desktop,Wayland,Startup,FontSetup,
     let _=std.sync.Mutex.into_inner(move lock)
     status
 }
-fn desktop_session(move cfg:Config,lock:std.sync.Mutex<Delivery>,ready:i32,control:i32,pci:i32)->u8 needs {Desktop,std.tasks.Tasks,Notify,Nv,Wayland,Startup,FontSetup,Kernel,Ipc,std.sys.Fs,std.sys.Env}{
+fn desktop_session(move cfg:Config,lock:std.sync.Mutex<Delivery>,ready:i32,control:i32,pci:i32)->u8 needs {Desktop,std.tasks.Tasks,Notify,Nv,Wayland,Startup,FontSetup,Kernel,Ipc,std.sys.Fs,std.sys.Env,std.sys.Process}{
     let _=Desktop.hint(c"SDL_VIDEO_DRIVER",c"wayland",2)
     let _=Desktop.hint(c"SDL_VIDEO_WAYLAND_ALLOW_LIBDECOR",c"0",2)
     let _=Desktop.hint(c"SDL_APP_ID",c"vitals-blood",2)
