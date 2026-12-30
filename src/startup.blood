@@ -53,7 +53,7 @@ pub fn trim_image(info:u64,size:u64,fd:u64)->i32{
         let prefetch=fd==std.u64.MAX-1
         if prefetch{
             if !tune||path.contains("/libc.so"){return 0}
-        }else if !path.is_empty()&&!path.starts_with("/usr/lib/")&&!path.starts_with("/lib/"){return 0}
+        }else if !path.is_empty()&&!path.starts_with("/usr/lib/")&&!path.starts_with("/lib/")&&path!="/lib64/ld-linux-x86-64.so.2"{return 0}
         let p=Vec.filled<u64>(7,0)
         for i in 0..(v[3]%65536){
             let _=Wayland.copy(mut p,v[2]+i*56,56)

@@ -434,3 +434,26 @@ test "bar sends at most five raw processes ranked by RSS with JSON escaping"{
     assert bar_top(tasks)==expected
     assert bar_top([])=="{\"v\":1,\"top\":[]}"
 }
+
+test "AMD telemetry requires the exact v1.3 layout and credible values" {
+    let raw=Vec.filled<u8>(120,0)
+    raw[0]=120;raw[2]=1;raw[3]=3;raw[16]=56;raw[23]=1
+    assert amd_field(raw,16,100)==56
+    assert amd_field(raw,22,9999)==256
+    assert amd_field(raw,120,250)==std.u64.MAX
+    assert amd_field(raw[0..119],16,100)==std.u64.MAX
+    raw[16]=255
+    assert amd_field(raw,16,100)==std.u64.MAX
+    raw[3]=4
+    assert amd_field(raw,22,9999)==std.u64.MAX
+}
+
+test "the bar backs off only for quiet samples without pending alerts" {
+    let v=Vec.filled<u64>(32,0)
+    assert bar_interval(v,[],true)==10000
+    assert bar_interval(v,[],false)==4000
+    assert bar_interval(v,[Alert{candidate:1}],true)==4000
+    assert bar_interval(v,[Alert{level:1}],true)==4000
+    v[2]=72
+    assert bar_interval(v,[],true)==4000
+}

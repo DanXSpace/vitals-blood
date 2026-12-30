@@ -33,7 +33,7 @@ fn release(tmp:str,out:str) needs {std.sys.Env,std.sys.Process,std.sys.Stdio,std
         std.sys.Fs.make_dir_all(dest)?
         let _=run(".",["cp","LICENSE","README.md",dest.clone()])
         if binary{
-            let _=run(".",["cp","--parents","packaging/vitals-blood.desktop","packaging/vitals-blood.svg","build/vitals-blood",dest.clone()])
+            let _=run(".",["cp","--parents","packaging/vitals-blood.desktop","packaging/vitals-blood.svg","build/vitals-blood","build/vitals-blood-bar",dest.clone()])
         }else{
             let _=run(".",["cp","-r","src","tools","tests","packaging","docs","GLOSSARY.md","decisions.tsv",dest.clone()])
             let _=run(".",["cp","-L","SPEC.md",dest.clone()])

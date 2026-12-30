@@ -1,5 +1,20 @@
 # Blood performance measurements
 
+## Phase 8 Omarchy bar
+
+The 100-second run measured **0.034% CPU**, **2.88 MiB** added idle RSS including **1.02 MiB** for the sampler, **6.93 MiB** after closing and **9 ms** to the first popup frame.
+
+
+Run `build/tools build`, then `build/tools widget ../omarchy-vitals 100` from the application checkout. The plugin path must point to the matching checkout with its test host. The command uses a private 1024 × 720 Sway session, software rendering and an empty Quickshell cache. It leaves the installed bar alone.
+
+The [recorded run](results/phase8/widget.log) used these [binaries](results/phase8/SHA256SUMS). The regression check requires less than 0.05% of one logical CPU, 3 MiB idle RSS over the host baseline, 1.5 MiB sampler RSS, 8 MiB over baseline three seconds after closing the popup and 20 ms to its first frame swap. It also checks that the sampler produced output, wrote no storage data and stopped when the widget was removed.
+
+CPU includes the entire test host and the sampler. Linux process clocks include retired threads. RSS adds both processes and subtracts the host-only reading, so differences in shared library residency and allocator reuse can move the result across the threshold. The measurement starts four seconds after the widget loads. Popup latency runs from toggle dispatch to the first Qt frame swap in an instrumented copy. It excludes compositor presentation and the arrival of process rows. Results depend on the hardware and desktop session.
+
+The helper omits the GUI libraries and collects only aggregate CPU usage. On AMD GPUs with the [Linux v1.3 metrics layout](https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/amd/include/kgd_pp_interface.h), one snapshot supplies activity, temperatures and power. Other layouts and missing values use individual attributes. The dashboard scans process stat files and retains at most five rows. The widget uses an existing plugin-launched window when it supplies fresh readings.
+
+Quiet updates now take up to ten seconds, so a new spike may appear later than with the original four-second cadence. Opening the dashboard requests details immediately. Disabling adaptive sampling restores the original idle cadence. The Phase 6 and Phase 8 measurements include different sampling policies.
+
 ## Phase 6 Omarchy bar at 6693b71
 
 Vitals now includes a headless Blood sampler. The separate `omarchy-vitals` plugin at `3bdb919` uses Quickshell to share a single sampler across monitors. The widget requests a process scan only while the dashboard is open. The application repository has no QML or shell implementation dependency for standalone use.

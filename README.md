@@ -49,6 +49,7 @@ The optional [Vitals plugin](https://github.com/DanXSpace/omarchy-vitals) puts C
 
 ```sh
 install -Dm755 build/vitals-blood ~/.local/bin/vitals-blood
+install -Dm755 build/vitals-blood-bar ~/.local/bin/vitals-blood-bar
 omarchy plugin add https://github.com/DanXSpace/omarchy-vitals.git --enable
 ```
 
@@ -57,6 +58,10 @@ Left-click for the live dashboard, middle-click to toggle the compact window, or
 ![Vitals bar and expanded dashboard with sample history and example process names](docs/omarchy.png)
 
 *Dashboard demonstration with example process names and graph history.*
+
+The optional `vitals-blood-bar` helper uses the same Blood collectors without loading the desktop graphics libraries. The widget falls back to `vitals-blood --bar` on older installations. With adaptive sampling enabled, the helper waits ten seconds between quiet readings and four seconds during activity or pending alerts. Opening the dashboard requests an immediate process scan and 1.5-second updates. Set `adaptive_sampling = false` to keep the four-second idle interval.
+
+While a compact or full window launched by the plugin supplies fresh activity readings, the plugin stops the separate sampler. The window also supplies the five largest processes on request. The sampler restarts after the window closes or if readings stall. Independently launched windows do not share data.
 
 ### Blood stream protocol
 

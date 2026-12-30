@@ -22,6 +22,7 @@ extern service OS {
     fn exit(code:i32)="_exit"
     fn control(op:i32,arg:u64,b:u64,c:u64,d:u64)->i32="prctl"
     fn sleep(us:u32)->i32="usleep"
+    fn cpu_clock(pid:i32,@ptr mut clock:[i32])->i32="clock_getcpuclockid"
     fn clock(id:i32,@ptr mut t:[u64])->i32="clock_gettime"
     fn open(@ptr name:[u8],flags:i32,mode:u32)->i32="open"
     fn redirect(fd:i32,target:i32)->i32="dup2"

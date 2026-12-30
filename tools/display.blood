@@ -61,6 +61,7 @@ fn desktop(dir:str,mode:str,exe:str,seconds:u64,samples:u64) needs {OS,std.sys.P
     assert !sock.is_empty()&&!display.is_empty()
     env.push("WAYLAND_DISPLAY=$display")
     let d=Display{env:env.clone(),socket:sock,dir:dir.clone()}
+    if mode=="widget"{widget(d,exe,seconds)?;return}
     if mode=="btop"{compare_btop(d,seconds)?;return}
     if mode=="reference"{reference(d,exe,seconds)?;return}
     if mode=="launcher"{launcher(d,exe,display)?;return}

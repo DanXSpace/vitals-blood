@@ -246,7 +246,7 @@ fn worker(socket:str,lock:std.sync.Mutex<Delivery>,initial:u64,control:i32,ready
             let extra=empty_metrics()
             let scratch=Counters{}
             cpu(mut extra,mut scratch)
-            sensors(mut extra,true)
+            sensors(mut extra,true,false)
             lock.with {mut d=>
                 if capture{if !d.capture{d.frozen=move extra}}
                 else{d.extra=move extra}

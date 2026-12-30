@@ -4,7 +4,8 @@ Run `blood run -- COMMAND` in this directory with Blood 0.0.25. For repeated wor
 
 | Command | Purpose |
 |---|---|
-| `build`, `check`, `clean` | Build and strip the baseline x86-64 executable, check the source, or remove the executable. |
+| `widget PLUGIN_PATH [seconds]` | Run the Omarchy plugin in a private 1024 × 720 Sway session. Pass the plugin checkout path relative to the application root. Requires a fresh build, Omarchy shell modules, Quickshell, Sway and procps-ng. Default 100 seconds, minimum 12. Checks both process CPU clocks, idle and post-popup RSS, initial frame swap, sampler output and shutdown. |
+| `build`, `check`, `clean` | Build and strip the desktop and headless x86-64 executables, check the source, or remove both executables. |
 | `test` | Run unit tests, the synthetic filesystem and input tests, process tests, a local Hyprland socket fixture and both pressure replays. Uses coreutils and util-linux including prlimit. |
 | `smoke` | Check themes, text and scaling in private Sway sessions, then run for five seconds. Requires Sway, jq, grim and ImageMagick. |
 | `privacy [seconds]` | Trace writes, file operations and network use in a private Sway session with strace. Defaults to eight seconds. |

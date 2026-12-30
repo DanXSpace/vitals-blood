@@ -25,7 +25,8 @@ fn pkgbuild(binary:bool,aur:bool,hash:str)->str{
         compiler="\"$$srcdir/compiler/blood\""
     }else{text.push("source=('$source')\nsha256sums=('$hash')\n")}
     if !binary{
-        text.push("build() {\n  cd $folder/src\n  mkdir -p ../build\n  BLOOD_CPU=generic $compiler build --release --opt 3 -o ../build/vitals-blood\n  strip ../build/vitals-blood\n}\n")
+        let path=if aur{"PATH=\"$$srcdir/compiler:$$PATH\" "}else{""}
+        text.push("build() {\n  cd $folder/tools\n  ${path}$compiler run -- build\n}\n")
     }
     text.push("package() {\n  cd $folder\n")
     for item in payload(){
@@ -38,6 +39,7 @@ struct Artifact {source:str,path:str,mode:str="644"}
 fn payload()->Vec<Artifact>{
     [
         Artifact{source:"build/vitals-blood",path:"bin/vitals-blood",mode:"755"},
+        Artifact{source:"build/vitals-blood-bar",path:"bin/vitals-blood-bar",mode:"755"},
         Artifact{source:"packaging/vitals-blood.desktop",path:"share/applications/vitals-blood.desktop"},
         Artifact{source:"packaging/vitals-blood.svg",path:"share/icons/hicolor/scalable/apps/vitals-blood.svg"},
         Artifact{source:"LICENSE",path:"share/licenses/vitals-blood/LICENSE"}

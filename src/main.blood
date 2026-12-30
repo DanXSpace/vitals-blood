@@ -8,6 +8,9 @@ fn preferences() -> Config needs {std.sys.Env,std.sys.Fs} {
 
 fn needs_details(app:App)->bool{app.page==4||(app.page==6&&app.previous==0)}
 fn session(move config:Config,face:u64,window:u64,mut screen:Screen,lock:std.sync.Mutex<Delivery>,ready:i32,control:i32,pci:i32) needs {Desktop,Wayland,Startup,FontSetup,Kernel,Ipc,std.sys.Fs,std.sys.Env}{
+    let share=std.os.args().contains("--bar-output")
+    let sent:u64=0
+    let sharing_top=false;let sent_scan:u64=0
     let ctx=Live{login:Login{start:login_start(),uid:Kernel.uid().to_u64()},face,window,period:config.period,span:config.minutes*60000,palette:palette()}
     defer free_fonts(mut ctx)
     defer clear_icons(mut ctx)
@@ -54,6 +57,27 @@ fn session(move config:Config,face:u64,window:u64,mut screen:Screen,lock:std.syn
                 if update==2||!app.ready{rebuild(ctx,mut app)}
                 app.ready=true
                 diagnose(ctx,mut app)
+                if share{
+                    let input=PollFd{fd:0}
+                    if Kernel.wait(mut input,1,0)>0&&input.revents==1{
+                        let bytes=Vec.filled<u8>(64,0)
+                        let count=Kernel.read_input(0,mut bytes,64)
+                        if count>0{
+                            for i in 0..count.to_u64(){
+                                if bytes[i]==43{sharing_top=true;sent_scan=0}
+                                if bytes[i]==45{sharing_top=false}
+                            }
+                        }
+                    }
+                    if app.last>sent&&ctx.data.values.len()>=32&&bar_writable(){
+                        share=bar_write(bar_sample(ctx.data,app,app.last))
+                        sent=app.last
+                    }
+                    if share&&sharing_top&&ctx.scanned>sent_scan&&bar_writable(){
+                        share=bar_write(bar_top(ctx.tasks))
+                        sent_scan=ctx.scanned
+                    }
+                }
                 if app.config.notify{
                     let risk=false
                     for p in ctx.tasks{if growing(p,app.config){risk=true;break}}
@@ -169,7 +193,7 @@ fn session(move config:Config,face:u64,window:u64,mut screen:Screen,lock:std.syn
 }
 fn run()->u8 needs {Nv,std.tasks.Tasks,Notify,Desktop,Wayland,Startup,FontSetup,Kernel,Ipc,std.sys.Fs,std.sys.Env}{
     if std.os.args().contains("--version"){return if bar_write("vitals-blood 1.0.0 bar-v1"){0}else{1}}
-    if std.os.args().contains("--bar"){return bar_stream(preferences())}
+    if std.os.args().contains("--bar"){return bar_stream(preferences(),false)}
     // glibc M_ARENA_MAX. Keep a separate arena available for the sampler
     // without retaining one for every short-lived startup task.
     let _=Startup.allocator(-8,2)

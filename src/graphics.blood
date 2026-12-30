@@ -106,7 +106,13 @@ fn graphics(mut d:Metrics,mut c:Counters,stamp:u64) needs {Kernel,Nv}{
         if status=="suspended"||status=="suspending"{g.lines.push("Suspended")}
         else{
             if !a.bus.is_empty()&&a.bus!=a.card{g.lines.push("PCI address   ${a.bus}")}
-            gpu_sysfs(mut g,path)
+            if c.bar{
+                for chip in c.cache.chips{if chip.key==slot{g.busy=chip.busy}}
+                if g.busy>100{
+                    let busy=attr("$path/gpu_busy_percent")
+                    if busy<=100{g.busy=busy}
+                }
+            }else{gpu_sysfs(mut g,path)}
             if a.vendor=="Intel"{
                 let prev=c.intel.get_cloned(g.key) ?? IntelCounter{}
                 let counter=intel(mut g,a,prev,stamp)
@@ -119,9 +125,11 @@ fn graphics(mut d:Metrics,mut c:Counters,stamp:u64) needs {Kernel,Nv}{
                 if chip.power_mw<10000000{g.power_mw=chip.power_mw}
                 if chip.temp<=250{g.temp=chip.temp}
             }
-            let width=attr("$path/current_link_width")
-            let speed=attribute("$path/current_link_speed")
-            if width>0&&width<=64&&speed.contains("GT/s"){g.lines.push("PCIe link   x$width · $speed")}
+            if !c.bar{
+                let width=attr("$path/current_link_width")
+                let speed=attribute("$path/current_link_speed")
+                if width>0&&width<=64&&speed.contains("GT/s"){g.lines.push("PCIe link   x$width · $speed")}
+            }
         }
         let name=if g.awake{"GT awake"}else{"Activity"}
         d.pages[2].push("${g.label}   $name   ${pct(g.busy)}")
@@ -182,4 +190,21 @@ fn auxiliary_worker(lock:std.sync.Mutex<Delivery>,fd:i32,ready:i32) needs {Kerne
         }
         if Kernel.wait(mut p,1,delay)>0{drain(fd)}
     }
+}
+
+// Linux kgd_pp_interface.h, gpu_metrics_v1_3. Reject other layouts and
+// unavailable fields so each reading can fall back to its sysfs attribute.
+fn amd_field(raw:[u8],offset:u64,limit:u64)->u64{
+    if raw.len()!=120||raw[0]!=120||raw[1]!=0||raw[2]!=1||raw[3]!=3||offset>=119{return std.u64.MAX}
+    let value=raw[offset].to_u64()+raw[offset+1].to_u64()*256
+    if value<=limit{value}else{std.u64.MAX}
+}
+fn amd_snapshot(root:str)->Vec<u8> needs {Kernel}{
+    let fd=Kernel.open(terminated("$root/device/gpu_metrics"),0x80000)
+    if fd<0{return []}
+    defer close_fd(fd)
+    let raw=Vec.filled<u8>(121,0)
+    if Kernel.pread(fd,mut raw,121,0)!=120{return []}
+    let _=raw.pop() ?? 0
+    raw
 }

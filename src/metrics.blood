@@ -10,7 +10,7 @@ struct Metrics {
 @derive(Copy) struct Pair {a:u64,b:u64}
 struct Counters {
     nv:u64=0,intel:Map<str,IntelCounter> = Map.new<str,IntelCounter>(),
-    details:bool=true,energy:Map<str,Pair> = Map.new<str,Pair>(),power_at:u64=0,
+    bar:bool=false,details:bool=true,energy:Map<str,Pair> = Map.new<str,Pair>(),power_at:u64=0,
     last:u64=0,cpu:Map<u64,Pair> = Map.new<u64,Pair>(),io:Map<str,Pair> = Map.new<str,Pair>(),
     model:str="",mounts:u64=0,thermal:u64=0,charge:u64=0,cache:Metrics=Metrics{}
 }
@@ -142,7 +142,7 @@ fn cpu(mut d:Metrics,mut c:Counters) needs {Kernel,std.sys.Fs}{
             if total>old.a&&idle>=old.b&&idle-old.b<=total-old.a{usage=100-scaled(idle-old.b,total-old.a,100)}
         }
         next.insert(id,Pair{a:total,b:idle})
-        if id==512{d.values[0]=usage;continue}
+        if id==512{d.values[0]=usage;if c.bar{break};continue}
         let freq=if c.details{attr("/sys/devices/system/cpu/cpu$id/cpufreq/scaling_cur_freq")}else{std.u64.MAX}
         d.cores.push(Core{id,usage,mhz:if freq==std.u64.MAX{freq}else{freq/1000}})
     }
@@ -304,7 +304,7 @@ fn battery(mut d:Metrics) needs {std.sys.Fs,Kernel}{
         }
     }
 }
-fn sensors(mut d:Metrics,details:bool) needs {std.sys.Fs,Kernel}{
+fn sensors(mut d:Metrics,details:bool,bar:bool) needs {std.sys.Fs,Kernel}{
     d.pages[5].clear();d.chips.clear();d.core_temps.clear()
     d.sensor="";d.alarm=""
     for k in [6u64,16,21,28,29]{d.values[k]=std.u64.MAX}
@@ -317,12 +317,17 @@ fn sensors(mut d:Metrics,details:bool) needs {std.sys.Fs,Kernel}{
         let board=Gpu{}
         if chip.is_empty()||attribute("$root/device/power/runtime_status")=="suspended"{continue}
         let files=entries(root)
+        let snap=if bar&&chip=="amdgpu"{amd_snapshot(root)}else{Vec.new<u8>()}
         if gpu{
             board.key=pci_slot("$root/device")
             if board.key.is_empty(){
                 for card in entries("$root/device/drm"){if drm_card(card){board.key=card.clone();break}}
             }
+            board.busy=amd_field(snap,16,100)
+            let watts_now=amd_field(snap,22,9999)
+            if watts_now!=std.u64.MAX{board.power_mw=watts_now*1000}
             for key in ["power1_average","freq1_input","freq2_input"]{
+                if bar&&(key!="power1_average"||board.power_mw!=std.u64.MAX){continue}
                 let v=attr("$root/$key")
                 if v==std.u64.MAX&&key=="power1_average"{v=attr("$root/power1_input")}
                 if v==std.u64.MAX{continue}
@@ -349,7 +354,7 @@ fn sensors(mut d:Metrics,details:bool) needs {std.sys.Fs,Kernel}{
         for key in files{
             if !key.ends_with("_input"){continue}
             if !key.starts_with("temp"){
-                if !details&&(!gpu||!key.starts_with("fan")){continue}
+                if bar||!details&&(!gpu||!key.starts_with("fan")){continue}
                 let value=auxiliary(root,key)
                 if value.is_empty(){continue}
                 if gpu&&key.starts_with("fan")&&board.lines.len()<64{board.lines.push(value.clone())}
@@ -360,9 +365,11 @@ fn sensors(mut d:Metrics,details:bool) needs {std.sys.Fs,Kernel}{
             // Only the Sensors tab consumes auxiliary temperatures with
             // no threshold. Always check for new limits and CPU/GPU data.
             if !details&&!cpu_sensor&&!gpu&&!files.contains("${base}_max")&&!files.contains("${base}_crit"){continue}
-            let n=attr("$root/$key")
-            if n>250000{continue}
             let label=if files.contains("${base}_label"){attribute("$root/${base}_label")}else{""}
+            let offset:u64=if label=="edge"{4}else if label=="junction"{6}else if label=="mem"{8}else{120}
+            let temp=amd_field(snap,offset,250)
+            let n=if temp<=250{temp*1000}else{attr("$root/$key")}
+            if n>250000{continue}
             if label.is_empty(){label=base.clone()}
             let c=(n+500)/1000
             if cpu_sensor{
@@ -428,12 +435,12 @@ fn collect_metrics(mut c:Counters,stamp:u64)->Metrics needs {Nv,Kernel,std.sys.F
         for k in [3u64,20,25,26]{c.cache.values[k]=std.u64.MAX}
         capacity(mut c.cache);c.mounts=stamp+30000
     }
-    if stamp>=c.charge{battery(mut c.cache);c.charge=stamp+5000}
+    if !c.bar&&stamp>=c.charge{battery(mut c.cache);c.charge=stamp+5000}
     if stamp>=c.thermal{
-        sensors(mut c.cache,c.details)
+        sensors(mut c.cache,c.details,c.bar)
         let package_power=cpu_power(mut c,stamp)
         if package_power!=std.u64.MAX{c.cache.values[31]=package_power}
-        c.thermal=stamp+2000
+        c.thermal=stamp+if c.bar{1000}else{2000}
     }
     d.pages[0].push("CPU power   ${watts(c.cache.values[31])}")
     for k in [3u64,6,16,20,21,22,25,26,28,29,31]{d.values[k]=c.cache.values[k]}
