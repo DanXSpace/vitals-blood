@@ -1,5 +1,44 @@
 # Blood performance measurements
 
+## Phase 5 performance at ebb8b19
+
+The [performance check](results/phase5/performance.jsonl) passed on a Ryzen 7 7800X3D with 16 logical CPUs, Omarchy Linux 7.3.10-6, Blood 0.0.25 (generic x86-64, release, opt 3, stripped), Sway 1.12 and Hyprland 0.57.2. The desktop was 2560 × 1440 at 300 Hz and scale 1. Run `build/tools build` followed by `build/tools performance` on a quiet desktop. The default Overview has adaptive sampling on and notifications off. CPU is summed thread runtime as a percentage of one logical core.
+
+| Check | Result | Limit |
+|---|---:|---:|
+| 1024 × 720 private Sway, RSS at end of three 30 s windows | 6.48, 6.57, 6.65 MiB | <8 MiB |
+| Same windows, CPU | 0.195%, 0.196%, 0.188% | <0.25% |
+| Hyprland, visible 1261 × 1390 for 30 s | 0.213% | <0.25% |
+| Hyprland, hidden for 66 s including a background sample | 0.015% | <0.02% |
+| Cold launch to first presentation | 34.6, 38.0, 37.4 ms | <40 ms |
+| Changed frames during three seconds of scrolling | 900 in all six trials | ≥897 |
+
+The 8 MiB goal applies to steady-state RSS at the benchmark size. The private window reached a 15.40 MiB high-water mark during startup. The larger visible tile peaked at 8.27 MiB in post-warm-up samples. A [4K run](results/phase5/memory.jsonl) at 250 ms intervals filled the 15-minute history and reached 8.16 MiB sampled RSS. Memory depends on task count, fonts, icons, devices and window size.
+
+[Launch and scrolling results](results/phase5/presentation.log) use the instrumented application with Wayland presentation feedback. The runner verifies that the private executable and linked libraries have no cached pages before each cold launch. System fonts and the compositor can still be warm. The paired warm launches took 20.3–21.2 ms. The first trial had one discarded submission and no unresolved feedback. The [resize probe](results/phase5/resize.log) presented 893 changed frames in three seconds.
+
+### Comparison with btop 1.4.8
+
+Each [three-minute measurement](results/phase5/comparison.jsonl) used a separate 1024 × 720 window in private Sway, after three seconds of warm-up. Run `build/tools btop 180`. Foot is recorded separately and excluded here. Vitals slows activity sampling from one second to two and process scans from two seconds to four on a quiet Overview. The fixed runs disable this behavior. The two programs collect different metrics.
+
+| Application | Activity interval | CPU | Ending RSS |
+|---|---|---:|---:|
+| Vitals, default | Adaptive | 0.193% | 6.96 MiB |
+| btop, default | 2 s | 0.305% | 12.21 MiB |
+| Vitals | 2 s | 0.287% | 6.86 MiB |
+| btop | 1 s | 0.562% | 12.25 MiB |
+| Vitals | 1 s | 0.378% | 6.86 MiB |
+
+The fixed two-second CPU result is sensitive to workload. In a [30-second run](results/phase5/btop.jsonl), Vitals used 0.296% and btop used 0.289%. The longer run favored Vitals. Neither establishes a consistent lead at that interval.
+
+### Implementation and validation
+
+The first system and process reads can run concurrently with window and font setup. Vitals waits for both before drawing. During warm-up, it temporarily limits speculative mapping of adjacent code pages, then restores normal readahead after 12 seconds. A missing pagemap disables page reclamation. Vitals reuses the process baseline as a PID index and caches account names until the password file changes. Each scan still checks live ownership for user processes. On consecutive commits from one buffer, Wayland receives the changed pixel bounds. Buffer switches retain full damage.
+
+The [suite](results/phase5/test.log) included 39 unit tests, process ownership changes under two descriptor limits, UI scenarios and hardware fixtures. [Display checks](results/phase5/smoke.log) also [passed on one logical CPU](results/phase5/single.log). The [hardware VM](results/phase5/hardware.log) resumed from sleep and scanned 1,072 processes. The [privacy trace](results/phase5/privacy.log) and [both package checks](results/phase5/package.log) passed. The [churn test](results/phase5/churn.jsonl) verified that all tracked process files closed after each of ten batches totaling 500 children and 100 resize and hide/show cycles.
+
+The [endurance log](results/phase5/endurance.jsonl) covers the first 5 h 30 min of an eight-hour run. Across 330 observations the highest sampled RSS was 7.70 MiB, with zero storage writes and 609–786 descriptors as the process population changed. RSS was 7.31 MiB after warm-up and 7.57 MiB at the last observation. This exceeds the 92-minute observation window in the [acceptance criteria](../SPEC.md) alongside the separate churn test on the same executable. The log is a snapshot and does not certify an eight-hour exit.
+
 ## Phase 4 session analysis at 05fc41a
 
 The [test suite](results/phase4/test.log) exercised the analysis controls at 360 and 1040 pixels, PID reuse, changes to group membership, single allocations, pauses and alert suppression. A separate Blood process allocated 768 KiB every two seconds. In a private Sway and D-Bus session with a 16 MiB threshold, the growth view flagged it and a Quickshell service received [one notification](results/phase4/notification.log). The test lasted 72 seconds, with the notification service running only inside the test session. A [Hyprland check](results/phase4/compact.log) opened Vitals with `--compact`, expanded it with C and toggled compact mode again. The compositor confirmed floating, pinning and restoration.

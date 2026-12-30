@@ -1,0 +1,5 @@
+{"app":"vitals-blood","seconds":180.002687451,"cpu_pct":0.1933530804059484,"rss_kib":7128,"high_water_kib":16008,"terminal_cpu_pct":0.0,"terminal_rss_kib":0}
+{"app":"btop","seconds":180.000947574,"cpu_pct":0.30483300248984724,"rss_kib":12500,"high_water_kib":12500,"terminal_cpu_pct":0.23445407407620297,"terminal_rss_kib":24712}
+{"app":"vitals-2000","seconds":180.002421629,"cpu_pct":0.28669294408918056,"rss_kib":7024,"high_water_kib":15672,"terminal_cpu_pct":0.0,"terminal_rss_kib":0}
+{"app":"btop-1000","seconds":180.000887961,"cpu_pct":0.561634251614935,"rss_kib":12548,"high_water_kib":12548,"terminal_cpu_pct":0.41683113445048686,"terminal_rss_kib":24788}
+{"app":"vitals-1000","seconds":180.002407368,"cpu_pct":0.3783584086226364,"rss_kib":7024,"high_water_kib":16420,"terminal_cpu_pct":0.0,"terminal_rss_kib":0}
